@@ -1,0 +1,234 @@
+<?php
+
+use PHPUnit\Framework\TestCase;
+use Brain\Monkey;
+
+class WooPaymentsTest extends TestCase {
+	protected function setUp(): void {
+		parent::setUp();
+		Monkey\setUp();
+	}
+
+	protected function tearDown(): void {
+		Monkey\tearDown();
+		parent::tearDown();
+	}
+
+	public function test_maps_a_payout_from_minor_units_and_milliseconds() {
+		$payout = SellerLedger_WooPayments::map_payout(
+			array(
+				'id'       => 'po_1',
+				'amount'   => 5013,
+				'currency' => 'usd',
+				'date'     => 1763078400000,
+				'status'   => 'paid',
+			)
+		);
+
+		$this->assertSame(
+			array(
+				'payout_id'     => 'po_1',
+				'amount'        => 50.13,
+				'currency_code' => 'USD',
+				'payout_date'   => '2025-11-14T00:00:00+00:00',
+				'status'        => 'paid',
+			),
+			$payout
+		);
+	}
+
+	public function test_maps_a_charge_to_a_payment_keyed_on_its_charge_with_its_fee() {
+		$payment = SellerLedger_WooPayments::map_payment(
+			array(
+				'transaction_id'   => 'txn_1',
+				'charge_id'        => 'ch_1',
+				'payment_id'       => 'pi_1',
+				'type'             => 'charge',
+				'amount'           => 5400,
+				'fees'             => 187,
+				'net_amount'       => 5213,
+				'deposit_currency' => 'usd',
+				'date'             => '2026-11-10 12:00:00',
+				'order_id'         => 24,
+			),
+			'po_1',
+			'USD'
+		);
+
+		$this->assertSame(
+			array(
+				'transaction_id'       => 'ch_1',
+				'amount'               => 54.0,
+				'fee_amount'           => 1.87,
+				'currency_code'        => 'USD',
+				'paid_at'              => '2026-11-10T12:00:00+00:00',
+				'processor_charge_id'  => 'ch_1',
+				'processor_payment_id' => 'pi_1',
+				'payout_id'            => 'po_1',
+			),
+			$payment
+		);
+	}
+
+	public function test_sends_a_refund_under_its_charge_with_unsigned_amounts() {
+		$transaction = array(
+			'transaction_id' => 'txn_r1',
+			'charge_id'      => 'ch_1',
+			'type'           => 'refund',
+			'amount'         => -2000,
+			'fees'           => 0,
+			'net_amount'     => -2000,
+			'date'           => '2026-11-11 09:30:00',
+		);
+
+		$refund = SellerLedger_WooPayments::map_refund( $transaction, 'po_2', 'USD' );
+
+		$this->assertSame( 'ch_1', SellerLedger_WooPayments::payment_transaction_id( $transaction ) );
+		$this->assertSame(
+			array(
+				'transaction_id' => 'txn_r1',
+				'amount'         => 20.0,
+				'fee_amount'     => 0,
+				'currency_code'  => 'USD',
+				'paid_at'        => '2026-11-11T09:30:00+00:00',
+				'payout_id'      => 'po_2',
+			),
+			$refund
+		);
+	}
+
+	public function test_counts_a_fee_given_back_on_a_refund() {
+		$refund = SellerLedger_WooPayments::map_refund(
+			array( 'transaction_id' => 'txn_r2', 'amount' => -2000, 'net_amount' => -1950, 'date' => '2026-11-11 09:30:00' ),
+			'po_2',
+			'USD'
+		);
+
+		$this->assertSame( 0.5, $refund['fee_amount'] );
+	}
+
+	public function test_books_the_processors_own_fee_to_commissions_and_fees() {
+		$fee = SellerLedger_WooPayments::map_other(
+			array( 'transaction_id' => 'txn_f1', 'type' => 'fee', 'amount' => -500, 'net_amount' => -500, 'date' => '2026-11-12 00:00:00' ),
+			'po_2',
+			'USD',
+			array( 'commissions_and_fees' => 'cat-fees', 'uncategorized_expense' => 'cat-exp' ),
+			'conn-2'
+		);
+
+		$this->assertSame(
+			array(
+				'connection_id'    => 'conn-2',
+				'transaction_id'   => 'txn_f1',
+				'transaction_date' => '2026-11-12T00:00:00+00:00',
+				'transacted_with'  => 'WooPayments',
+				'description'      => 'WooPayments fee',
+				'amount'           => -5.0,
+				'currency_code'    => 'USD',
+				'category_id'      => 'cat-fees',
+				'payout_id'        => 'po_2',
+			),
+			$fee
+		);
+	}
+
+	public function test_books_a_dispute_and_its_reversal_as_uncategorized() {
+		$categories = array( 'uncategorized_expense' => 'cat-exp', 'uncategorized_income' => 'cat-inc' );
+		$dispute    = SellerLedger_WooPayments::map_other(
+			array( 'transaction_id' => 'txn_d1', 'type' => 'dispute', 'amount' => -5400, 'fees' => 1500, 'net_amount' => -6900, 'order_id' => 24, 'date' => '2026-11-12 00:00:00' ),
+			'po_2',
+			'USD',
+			$categories,
+			'conn-2'
+		);
+		$reversal   = SellerLedger_WooPayments::map_other(
+			array( 'transaction_id' => 'txn_d2', 'type' => 'dispute_reversal', 'amount' => 6900, 'net_amount' => 6900, 'date' => '2026-11-20 00:00:00' ),
+			'po_3',
+			'USD',
+			$categories,
+			'conn-2'
+		);
+
+		$this->assertSame( -69.0, $dispute['amount'] );
+		$this->assertSame( 'cat-exp', $dispute['category_id'] );
+		$this->assertSame( 'WooPayments dispute for order 24', $dispute['description'] );
+		$this->assertSame( 69.0, $reversal['amount'] );
+		$this->assertSame( 'cat-inc', $reversal['category_id'] );
+	}
+
+	public function test_sends_a_failed_payout_only_when_it_was_sent_before() {
+		$this->assertTrue( SellerLedger_WooPayments::sendable( 'paid', false ) );
+		$this->assertTrue( SellerLedger_WooPayments::sendable( 'in_transit', false ) );
+		$this->assertFalse( SellerLedger_WooPayments::sendable( 'failed', false ) );
+		$this->assertTrue( SellerLedger_WooPayments::sendable( 'failed', true ) );
+		$this->assertFalse( SellerLedger_WooPayments::sendable( 'pending', true ) );
+	}
+
+	public function test_creates_what_seller_ledger_does_not_have_and_updates_what_it_does() {
+		$calls  = array();
+		$update = function () use ( &$calls ) {
+			$calls[] = 'update';
+			throw new SellerLedger\Exception( '404 – Record not found', 404 );
+		};
+		$create = function () use ( &$calls ) {
+			$calls[] = 'create';
+			return 'created';
+		};
+
+		$this->assertSame( 'created', SellerLedger_WooPayments::create_or_update( $update, $create ) );
+		$this->assertSame( array( 'update', 'create' ), $calls );
+		$this->assertSame(
+			'updated',
+			SellerLedger_WooPayments::create_or_update(
+				function () {
+					return 'updated';
+				},
+				$create
+			)
+		);
+	}
+
+	public function test_lets_any_other_error_through() {
+		$this->expectException( SellerLedger\Exception::class );
+
+		SellerLedger_WooPayments::create_or_update(
+			function () {
+				throw new SellerLedger\Exception( '406 – amount cannot be less than the payment\'s refunds', 406 );
+			},
+			function () {
+				return 'created';
+			}
+		);
+	}
+
+	public function test_keeps_zero_decimal_currencies_whole() {
+		$this->assertSame( 5400.0, SellerLedger_WooPayments::to_major( 5400, 'jpy' ) );
+		$this->assertSame( 54.0, SellerLedger_WooPayments::to_major( 5400, 'USD' ) );
+	}
+
+	public function test_collects_pages_until_one_comes_back_short() {
+		$pages = array( 1 => array( 'a', 'b' ), 2 => array( 'c' ) );
+
+		$rows = SellerLedger_WooPayments::collect_pages(
+			function ( $page ) use ( $pages ) {
+				return $pages[ $page ];
+			},
+			2
+		);
+
+		$this->assertSame( array( 'a', 'b', 'c' ), $rows );
+	}
+
+	public function test_collects_nothing_when_a_later_page_fails() {
+		$pages = array( 1 => array( 'a', 'b' ), 2 => null );
+
+		$rows = SellerLedger_WooPayments::collect_pages(
+			function ( $page ) use ( $pages ) {
+				return $pages[ $page ];
+			},
+			2
+		);
+
+		$this->assertNull( $rows );
+	}
+}

@@ -18,7 +18,15 @@ class SellerLedger_Transaction_Sync {
 	public static function init( $integration ) {
 		$instance = new self( $integration );
 		$instance->add_hooks();
-		$instance->initial_backfill();
+
+		// The integration loads before Action Scheduler's data store is ready, and a job
+		// scheduled before then is dropped, so the first backfill waits for it.
+		if ( did_action( 'action_scheduler_init' ) ) {
+			$instance->initial_backfill();
+		} else {
+			add_action( 'action_scheduler_init', array( $instance, 'initial_backfill' ) );
+		}
+
 		return $instance;
 	}
 
@@ -57,7 +65,7 @@ class SellerLedger_Transaction_Sync {
 		add_action( 'woocommerce_trash_order', array( $this, 'delete_order' ), 9, 1 );
 		add_action( 'woocommerce_delete_order', array( $this, 'delete_order' ), 9, 1 );
 		add_action( 'woocommerce_delete_order_refund', array( $this, 'delete_refund' ), 9, 1 );
-		add_action( 'woocommerce_untrash_order', array( $this, 'undelete_order' ), 11 );
+		add_action( 'woocommerce_order_status_changed', array( $this, 'restore_order' ), 10, 2 );
 		add_action( 'woocommerce_order_status_cancelled', array( $this, 'cancel_order' ), 10, 2 );
 	}
 
@@ -100,13 +108,13 @@ class SellerLedger_Transaction_Sync {
 
 		$orders_and_refunds = wc_get_orders(
 			array(
-				'limit'          => self::BACKFILL_PAGE_SIZE,
-				'offset'         => $offset,
-				'orderby'        => 'date',
-				'order'          => 'ASC',
-				'type'           => array( 'shop_order', 'shop_order_refund' ),
-				'status'         => array( 'completed', 'refunded' ),
-				'date_completed' => $bounded_start_date . '...' . $end_date,
+				'limit'        => self::BACKFILL_PAGE_SIZE,
+				'offset'       => $offset,
+				'orderby'      => 'date',
+				'order'        => 'ASC',
+				'type'         => array( 'shop_order', 'shop_order_refund' ),
+				'status'       => array( 'processing', 'on-hold', 'completed', 'refunded' ),
+				'date_created' => $bounded_start_date . '...' . $end_date,
 			)
 		);
 
@@ -214,12 +222,16 @@ class SellerLedger_Transaction_Sync {
 		$refund->delete();
 	}
 
-	public function undelete_order( $id ) {
-		if ( ! $id ) {
-			return;
-		}
-
-		if ( 'shop_order' !== OrderUtil::get_order_type( $id ) ) {
+	/**
+	 * Queue an order restored from the trash. WooCommerce fires woocommerce_untrash_order before
+	 * it puts the status back, so the order still reads as trashed there and cannot sync; the
+	 * status change away from trash that follows is the first point it can.
+	 *
+	 * @param int    $id   Order ID.
+	 * @param string $from The status the order is leaving.
+	 */
+	public function restore_order( $id, $from ) {
+		if ( 'trash' !== $from ) {
 			return;
 		}
 
@@ -247,12 +259,18 @@ class SellerLedger_Transaction_Sync {
 		}
 
 		foreach ( array_chunk( $ids, self::BATCH_SIZE ) as $chunk ) {
-			as_schedule_single_action( time(), self::PROCESS_BATCH_HOOK, array( 'queue_ids' => $chunk ), self::GROUP_NAME );
+			// Action Scheduler passes a job's arguments positionally, so the list goes in as the first one.
+			as_schedule_single_action( time(), self::PROCESS_BATCH_HOOK, array( $chunk ), self::GROUP_NAME );
 		}
 	}
 
-	public function process_batch( $args ) {
-		$ids = isset( $args['queue_ids'] ) ? array_map( 'intval', (array) $args['queue_ids'] ) : array();
+	/**
+	 * Sync one batch of queued transactions.
+	 *
+	 * @param array $queue_ids Queue row ids.
+	 */
+	public function process_batch( $queue_ids ) {
+		$ids = array_map( 'intval', (array) $queue_ids );
 
 		if ( empty( $ids ) ) {
 			return;
