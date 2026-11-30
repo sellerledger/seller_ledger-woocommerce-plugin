@@ -66,7 +66,8 @@ When connected, the plugin sends the following to the Seller Ledger API (https:/
   processor's transaction ids (for example a Stripe charge id), so Seller Ledger can match the order
   to that processor's records.
 - If WooPayments is active: its payouts and the transactions in each payout (amounts, fees,
-  and the WooPayments transaction and payment ids), read from WooPayments in your store.
+  dates, and the WooPayments transaction, charge, payment and order ids), read from WooPayments
+  in your store.
 - For real-time sales tax (only when you enable it), the cart contents and the customer's
   ship-to address at checkout, so tax can be calculated.
 

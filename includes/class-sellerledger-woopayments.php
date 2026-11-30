@@ -34,22 +34,32 @@ class SellerLedger_WooPayments {
 	const SENDABLE_STATUSES = array( 'paid', 'in_transit' );
 
 	/**
+	 * Statuses sent only for a payout already sent, so Seller Ledger takes it back off the books.
+	 */
+	const UNPAID_STATUSES = array( 'failed', 'canceled' );
+
+	/**
 	 * Currencies with no minor unit, whose amounts WooPayments reports as whole units.
 	 */
 	const ZERO_DECIMAL_CURRENCIES = array( 'BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF' );
 
 	/**
-	 * WooPayments transaction types mapped to the Seller Ledger payout transaction types.
+	 * WooPayments transaction types that are a payment the store took, and one that returns it.
 	 */
-	const TYPES = array(
-		'charge'           => 'charge',
-		'payment'          => 'charge',
-		'refund'           => 'refund',
-		'dispute'          => 'dispute',
-		'dispute_reversal' => 'dispute_reversal',
-		'fee'              => 'fee',
-		'fee_refund'       => 'fee',
-	);
+	const PAYMENT_TYPES = array( 'charge', 'payment' );
+	const REFUND_TYPE   = 'refund';
+
+	/**
+	 * WooPayments transaction types that are the processor's own fees.
+	 */
+	const FEE_TYPES = array( 'fee', 'fee_refund' );
+
+	/**
+	 * Category codes for what a payout took other than payments and refunds.
+	 */
+	const FEE_CATEGORY     = 'commissions_and_fees';
+	const EXPENSE_CATEGORY = 'uncategorized_expense';
+	const INCOME_CATEGORY  = 'uncategorized_income';
 
 	/**
 	 * Integration.
@@ -141,7 +151,9 @@ class SellerLedger_WooPayments {
 	}
 
 	/**
-	 * Send every recent payout that is new or has changed status since it was last sent.
+	 * Send every recent payout that is new or has changed status since it was last sent: each
+	 * payment in it with its fee, each refund under the payment it returns, everything else as a
+	 * transaction with the payout's id, and then the payout itself.
 	 */
 	public function sync() {
 		$connection_id = $this->ensure_connection();
@@ -149,14 +161,15 @@ class SellerLedger_WooPayments {
 			return;
 		}
 
-		$client = SellerLedger_Integration::api_client( $this->integration->token->get() );
-		$sent   = (array) get_option( self::SENT_OPTION, array() );
+		$client     = SellerLedger_Integration::api_client( $this->integration->token->get() );
+		$sent       = (array) get_option( self::SENT_OPTION, array() );
+		$categories = null;
 
 		foreach ( $this->recent_payouts() ?? array() as $payout ) {
 			$status = (string) ( $payout['status'] ?? '' );
 			$id     = (string) ( $payout['id'] ?? '' );
 
-			if ( '' === $id || ! in_array( $status, self::SENDABLE_STATUSES, true ) || ( $sent[ $id ] ?? '' ) === $status ) {
+			if ( '' === $id || ! self::sendable( $status, isset( $sent[ $id ] ) ) || ( $sent[ $id ] ?? '' ) === $status ) {
 				continue;
 			}
 
@@ -171,16 +184,13 @@ class SellerLedger_WooPayments {
 				continue;
 			}
 
-			$currency     = strtoupper( (string) ( $payout['currency'] ?? '' ) );
-			$transactions = array_map(
-				function ( $transaction ) use ( $currency ) {
-					return self::map_transaction( $transaction, $currency );
-				},
-				$found
-			);
-
 			try {
-				$client->createPayout( $connection_id, array_merge( self::map_payout( $payout ), array( 'transactions' => $transactions ) ) );
+				$categories = $categories ?? self::category_ids( $client );
+				$currency   = strtoupper( (string) ( $payout['currency'] ?? '' ) );
+				foreach ( $found as $transaction ) {
+					self::send_transaction( $client, $connection_id, $transaction, $id, $currency, $categories );
+				}
+				self::send_payout( $client, $connection_id, self::map_payout( $payout ) );
 				$sent[ $id ] = $status;
 			} catch ( SellerLedger\Exception $e ) {
 				SellerLedger_Logger::error( 'Could not send WooPayments payout ' . $id . ': ' . $e->getMessage(), array( 'payout' => $id ) );
@@ -191,7 +201,136 @@ class SellerLedger_WooPayments {
 	}
 
 	/**
-	 * A WooPayments payout in the shape POST /connections/:id/payouts takes.
+	 * Whether a payout in this status is worth sending.
+	 *
+	 * @param string $status       WooPayments payout status.
+	 * @param bool   $sent_before  Whether the payout was sent before in another status.
+	 * @return bool
+	 */
+	public static function sendable( $status, $sent_before ) {
+		return in_array( $status, self::SENDABLE_STATUSES, true ) ||
+			( $sent_before && in_array( $status, self::UNPAID_STATUSES, true ) );
+	}
+
+	/**
+	 * The ids of the categories a payout's other lines book to, by their codes.
+	 *
+	 * @param SellerLedger\Client $client API client.
+	 * @return array Category ids keyed by code.
+	 */
+	public static function category_ids( $client ) {
+		$ids = array();
+		foreach ( (array) $client->getCategories( array( 'per_page' => 100, 'types' => array( 'expense', 'income' ) ) ) as $category ) {
+			$code = (string) ( $category->code ?? '' );
+			if ( '' !== $code ) {
+				$ids[ $code ] = (string) $category->id;
+			}
+		}
+		return $ids;
+	}
+
+	/**
+	 * Send one line of a payout to where it belongs in Seller Ledger.
+	 *
+	 * @param SellerLedger\Client $client        API client.
+	 * @param string              $connection_id The WooPayments connection.
+	 * @param array               $transaction   WooPayments report transaction.
+	 * @param string              $payout_id     The payout it was paid out in.
+	 * @param string              $currency      The payout's currency, used when the line omits it.
+	 * @param array               $categories    Category ids keyed by code.
+	 */
+	private static function send_transaction( $client, $connection_id, $transaction, $payout_id, $currency, $categories ) {
+		$type = (string) ( $transaction['type'] ?? '' );
+
+		if ( in_array( $type, self::PAYMENT_TYPES, true ) ) {
+			$payment = self::map_payment( $transaction, $payout_id, $currency );
+			self::create_or_update(
+				function () use ( $client, $connection_id, $payment ) {
+					return $client->updatePayment( $connection_id, $payment['transaction_id'], $payment );
+				},
+				function () use ( $client, $connection_id, $payment ) {
+					return $client->createPayment( $connection_id, $payment );
+				}
+			);
+			return;
+		}
+
+		if ( self::REFUND_TYPE === $type && self::send_refund( $client, $connection_id, $transaction, $payout_id, $currency ) ) {
+			return;
+		}
+
+		$params = self::map_other( $transaction, $payout_id, $currency, $categories, $connection_id );
+		self::create_or_update(
+			function () use ( $client, $params ) {
+				return $client->updateTransaction( $params['transaction_id'], $params );
+			},
+			function () use ( $client, $params ) {
+				return $client->createTransaction( $params );
+			}
+		);
+	}
+
+	/**
+	 * Send a refund under the payment it returns.
+	 *
+	 * @return bool False when that payment is not in Seller Ledger, because it was paid out
+	 *              before the plugin started sending payouts; the refund is then sent as a
+	 *              transaction instead.
+	 */
+	private static function send_refund( $client, $connection_id, $transaction, $payout_id, $currency ) {
+		$refund     = self::map_refund( $transaction, $payout_id, $currency );
+		$payment_id = self::payment_transaction_id( $transaction );
+
+		try {
+			self::create_or_update(
+				function () use ( $client, $connection_id, $payment_id, $refund ) {
+					return $client->updatePaymentRefund( $connection_id, $payment_id, $refund['transaction_id'], $refund );
+				},
+				function () use ( $client, $connection_id, $payment_id, $refund ) {
+					return $client->createPaymentRefund( $connection_id, $payment_id, $refund );
+				}
+			);
+			return true;
+		} catch ( SellerLedger\Exception $e ) {
+			if ( 404 !== (int) $e->getCode() ) {
+				throw $e;
+			}
+			return false;
+		}
+	}
+
+	private static function send_payout( $client, $connection_id, $payout ) {
+		self::create_or_update(
+			function () use ( $client, $connection_id, $payout ) {
+				return $client->updatePayout( $connection_id, $payout['payout_id'], $payout );
+			},
+			function () use ( $client, $connection_id, $payout ) {
+				return $client->createPayout( $connection_id, $payout );
+			}
+		);
+	}
+
+	/**
+	 * Update a record, or create it when Seller Ledger does not have it yet.
+	 *
+	 * @param callable $update Sends the update.
+	 * @param callable $create Sends the create.
+	 * @return mixed The API's answer.
+	 */
+	public static function create_or_update( $update, $create ) {
+		try {
+			return $update();
+		} catch ( SellerLedger\Exception $e ) {
+			if ( 404 !== (int) $e->getCode() ) {
+				throw $e;
+			}
+		}
+
+		return $create();
+	}
+
+	/**
+	 * A WooPayments payout in the shape /connections/:id/payouts takes.
 	 *
 	 * @param array $payout WooPayments payout.
 	 * @return array
@@ -204,40 +343,118 @@ class SellerLedger_WooPayments {
 			'payout_id'     => (string) $payout['id'],
 			'amount'        => self::to_major( $payout['amount'] ?? 0, $currency ),
 			'currency_code' => $currency,
-			'paid_out_at'   => gmdate( DATE_ATOM, (int) floor( $date / 1000 ) ),
+			'payout_date'   => gmdate( DATE_ATOM, (int) floor( $date / 1000 ) ),
 			'status'        => (string) $payout['status'],
 		);
 	}
 
 	/**
-	 * A WooPayments report transaction in the shape a payout's transactions take.
+	 * A charge in the shape /connections/:id/payments takes. Its id is the charge's, which the
+	 * charge's refunds carry too.
 	 *
-	 * @param array  $transaction WooPayments transaction from reports/transactions.
-	 * @param string $payout_currency The payout's currency, used when the transaction omits it.
+	 * @param array  $transaction WooPayments report transaction.
+	 * @param string $payout_id   The payout it was paid out in.
+	 * @param string $currency    The payout's currency, used when the line omits it.
 	 * @return array
 	 */
-	public static function map_transaction( $transaction, $payout_currency ) {
-		$currency = strtoupper( (string) ( $transaction['deposit_currency'] ?? $payout_currency ) );
-		$amount   = self::to_major( $transaction['amount'] ?? 0, $currency );
-		$fee      = abs( self::to_major( $transaction['fees'] ?? 0, $currency ) );
-		$net      = isset( $transaction['net_amount'] ) ? self::to_major( $transaction['net_amount'], $currency ) : $amount - $fee;
-		$type     = self::TYPES[ (string) ( $transaction['type'] ?? '' ) ] ?? 'adjustment';
+	public static function map_payment( $transaction, $payout_id, $currency ) {
+		$currency = self::line_currency( $transaction, $currency );
 
 		return SellerLedger_Payments::entry(
 			array(
-				'transaction_id'       => (string) $transaction['transaction_id'],
-				'type'                 => $type,
-				'amount'               => $amount,
-				'fee'                  => $fee,
-				'net'                  => $net,
+				'transaction_id'       => self::payment_transaction_id( $transaction ),
+				'amount'               => abs( self::to_major( $transaction['amount'] ?? 0, $currency ) ),
+				'fee_amount'           => abs( self::to_major( $transaction['fees'] ?? 0, $currency ) ),
 				'currency_code'        => $currency,
-				'created_at'           => gmdate( DATE_ATOM, strtotime( (string) ( $transaction['date'] ?? 'now' ) . ' UTC' ) ),
-				'processor_payment_id' => (string) ( $transaction['payment_id'] ?? '' ),
+				'paid_at'              => self::line_date( $transaction ),
 				'processor_charge_id'  => (string) ( $transaction['charge_id'] ?? '' ),
-				'order_reference'      => (string) ( $transaction['order_id'] ?? '' ),
-				'description'          => 'adjustment' === $type ? (string) ( $transaction['type'] ?? '' ) : '',
+				'processor_payment_id' => (string) ( $transaction['payment_id'] ?? '' ),
+				'payout_id'            => $payout_id,
 			)
 		);
+	}
+
+	/**
+	 * A refund in the shape /connections/:id/payments/:payment_id/refunds takes. Amounts are
+	 * never negative; the fee the processor gave back is the gross less what left the balance.
+	 *
+	 * @param array  $transaction WooPayments report transaction.
+	 * @param string $payout_id   The payout it was taken out of.
+	 * @param string $currency    The payout's currency, used when the line omits it.
+	 * @return array
+	 */
+	public static function map_refund( $transaction, $payout_id, $currency ) {
+		$currency = self::line_currency( $transaction, $currency );
+		$amount   = abs( self::to_major( $transaction['amount'] ?? 0, $currency ) );
+		$net      = isset( $transaction['net_amount'] ) ? abs( self::to_major( $transaction['net_amount'], $currency ) ) : $amount;
+
+		return array(
+			'transaction_id' => (string) $transaction['transaction_id'],
+			'amount'         => $amount,
+			'fee_amount'     => max( 0, round( $amount - $net, 2 ) ),
+			'currency_code'  => $currency,
+			'paid_at'        => self::line_date( $transaction ),
+			'payout_id'      => $payout_id,
+		);
+	}
+
+	/**
+	 * Anything else a payout took or added, in the shape /transactions takes with the
+	 * connection: the processor's fees, disputes, adjustments, and refunds of payments paid out
+	 * before the plugin started sending payouts. The amount is what it did to the balance.
+	 *
+	 * @param array  $transaction   WooPayments report transaction.
+	 * @param string $payout_id     The payout it was in.
+	 * @param string $currency      The payout's currency, used when the line omits it.
+	 * @param array  $categories    Category ids keyed by code.
+	 * @param string $connection_id The WooPayments connection.
+	 * @return array
+	 */
+	public static function map_other( $transaction, $payout_id, $currency, $categories, $connection_id ) {
+		$currency = self::line_currency( $transaction, $currency );
+		$type     = (string) ( $transaction['type'] ?? '' );
+		$net      = isset( $transaction['net_amount'] )
+			? self::to_major( $transaction['net_amount'], $currency )
+			: self::to_major( $transaction['amount'] ?? 0, $currency );
+
+		if ( in_array( $type, self::FEE_TYPES, true ) ) {
+			$code = self::FEE_CATEGORY;
+		} else {
+			$code = $net < 0 ? self::EXPENSE_CATEGORY : self::INCOME_CATEGORY;
+		}
+
+		$order = (string) ( $transaction['order_id'] ?? '' );
+
+		return array(
+			'connection_id'    => $connection_id,
+			'transaction_id'   => (string) $transaction['transaction_id'],
+			'transaction_date' => self::line_date( $transaction ),
+			'transacted_with'  => 'WooPayments',
+			'description'      => trim( 'WooPayments ' . str_replace( '_', ' ', $type ) . ( '' !== $order ? ' for order ' . $order : '' ) ),
+			'amount'           => $net,
+			'currency_code'    => $currency,
+			'category_id'      => (string) ( $categories[ $code ] ?? '' ),
+			'payout_id'        => $payout_id,
+		);
+	}
+
+	/**
+	 * The id a charge is sent with, and its refunds are sent under: the charge's own.
+	 *
+	 * @param array $transaction WooPayments report transaction.
+	 * @return string
+	 */
+	public static function payment_transaction_id( $transaction ) {
+		$charge = (string) ( $transaction['charge_id'] ?? '' );
+		return '' !== $charge ? $charge : (string) $transaction['transaction_id'];
+	}
+
+	private static function line_currency( $transaction, $currency ) {
+		return strtoupper( (string) ( $transaction['deposit_currency'] ?? $currency ) );
+	}
+
+	private static function line_date( $transaction ) {
+		return gmdate( DATE_ATOM, strtotime( (string) ( $transaction['date'] ?? 'now' ) . ' UTC' ) );
 	}
 
 	/**
