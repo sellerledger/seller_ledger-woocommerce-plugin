@@ -10,7 +10,7 @@
  * Requires PHP: 8.0
  * Requires Plugins: woocommerce
  * WC requires at least: 8.8
- * WC tested up to: 10.9
+ * WC tested up to: 11.3
  * Text Domain: seller-ledger
  * Domain Path: /languages
  * License: GNU General Public License v2.0 or later
