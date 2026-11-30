@@ -26,6 +26,7 @@ class SellerLedger_WooPayments {
 	const SYNC_INTERVAL         = 3600;
 	const PAYOUT_PAGE_SIZE      = 25;
 	const TRANSACTION_PAGE_SIZE = 100;
+	const CATEGORY_PAGE_SIZE    = 100;
 	const SENT_LIMIT            = 500;
 
 	/**
@@ -219,8 +220,15 @@ class SellerLedger_WooPayments {
 	 * @return array Category ids keyed by code.
 	 */
 	public static function category_ids( $client ) {
+		$categories = self::collect_pages(
+			function ( $page ) use ( $client ) {
+				return (array) $client->getCategories( array( 'page' => $page, 'per_page' => self::CATEGORY_PAGE_SIZE ) );
+			},
+			self::CATEGORY_PAGE_SIZE
+		);
+
 		$ids = array();
-		foreach ( (array) $client->getCategories( array( 'per_page' => 100, 'types' => array( 'expense', 'income' ) ) ) as $category ) {
+		foreach ( $categories as $category ) {
 			$code = (string) ( $category->code ?? '' );
 			if ( '' !== $code ) {
 				$ids[ $code ] = (string) $category->id;
