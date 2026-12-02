@@ -1,0 +1,95 @@
+name: WordPress.org
+
+on:
+  pull_request:
+  push:
+    tags:
+      - "*.*.*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wordpress-org-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tag matches the plugin version and the stable tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          header=$(sed -nE 's/^[ *]*Version:[[:space:]]*([^[:space:]]+).*/\1/p' sellerledger-woocommerce.php | head -1)
+          stable=$(sed -nE 's/^Stable tag:[[:space:]]*([^[:space:]]+).*/\1/p' readme.txt | head -1)
+          echo "tag=${tag} header=${header} stable=${stable}"
+          if [ "${tag}" != "${header}" ] || [ "${tag}" != "${stable}" ]; then
+            echo "::error::Tag ${tag} must match Version: (${header}) and Stable tag: (${stable})"
+            exit 1
+          fi
+
+      - name: Build
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: |
+          php -v | head -1
+          composer --version
+          bash build.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seller-ledger
+          path: |
+            dist/seller-ledger.zip
+            build/seller-ledger/
+            assets/
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    environment: wordpress-org
+    env:
+      SVN_URL: https://plugins.svn.wordpress.org/seller-ledger
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: seller-ledger
+          path: release
+
+      - name: Install Subversion
+        run: sudo apt-get update -q && sudo apt-get install -y -q subversion
+
+      - name: Stage trunk, assets and the tag
+        run: |
+          svn checkout --depth immediates "${SVN_URL}" svn
+          svn update --set-depth infinity svn/trunk svn/assets
+          if [ -d "svn/tags/${VERSION}" ]; then
+            echo "::error::tags/${VERSION} already exists on WordPress.org"
+            exit 1
+          fi
+
+          rsync -a --delete --exclude .svn release/build/seller-ledger/ svn/trunk/
+          rsync -a --delete --exclude .svn release/assets/ svn/assets/
+
+          cd svn
+          svn status | awk '/^\?/ {print $2}' | xargs -r svn add --parents
+          svn status | awk '/^!/ {print $2}' | xargs -r svn rm
+          find assets -name '*.png' -exec svn propset -q svn:mime-type image/png {} +
+          svn copy trunk "tags/${VERSION}"
+          svn status
+
+      - name: Commit to WordPress.org
+        env:
+          SVN_USERNAME: ${{ secrets.WORDPRESS_SVN_USERNAME }}
+          SVN_PASSWORD: ${{ secrets.WORDPRESS_SVN_PASSWORD }}
+        run: |
+          cd svn
+          printf '%s' "${SVN_PASSWORD}" | svn commit -m "Release ${VERSION}" \
+            --username "${SVN_USERNAME}" --password-from-stdin \
+            --non-interactive --no-auth-cache
