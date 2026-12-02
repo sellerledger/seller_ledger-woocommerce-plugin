@@ -115,10 +115,10 @@ you can reconcile them and close your books each period.
 
 == Screenshots ==
 
-1. The Seller Ledger dashboard
-2. Connecting your store to Seller Ledger
-3. Sales tax nexus tracking across states
-4. Return-ready sales tax reports broken down by jurisdiction
+1. The Seller Ledger dashboard: your WooCommerce store next to your bank, cards and other channels, with this month's numbers and six months of profit
+2. Connect WooCommerce alongside eBay, Amazon, Etsy, Shopify, Stripe, PayPal and more
+3. How you got paid: WooCommerce sales through WooPayments, refunds, fees and payouts to your bank, matching your balance
+4. Sales tax nexus across every US state
 
 == Installation ==
 
