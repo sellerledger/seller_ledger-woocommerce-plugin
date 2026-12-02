@@ -31,7 +31,7 @@ git -C "${ROOT}" archive --format=tar HEAD | tar -x -C "${STAGE}"
 ( cd "${STAGE}" && rm -rf \
 	.github tests assets \
 	composer.json composer.lock phpcs.xml.dist phpunit.xml.dist \
-	scoper.inc.php build.sh .gitignore CLAUDE.md RELEASING.md \
+	scoper.inc.php build.sh .gitignore CLAUDE.md \
 	.wp-env.json .wp-env.override.json .wp-env.override.json.example .claude )
 
 # 2. Install production dependencies in isolation. The lock is intentionally not
