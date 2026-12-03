@@ -74,10 +74,11 @@ class SellerLedger_Transaction_Queries {
 		$rows  = $wpdb->get_results( $wpdb->prepare( 'SELECT status, COUNT(*) AS total FROM %i GROUP BY status', $table ), ARRAY_A ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 
 		$counts = array(
-			'synced'  => 0,
-			'pending' => 0,
-			'failed'  => 0,
-			'total'   => 0,
+			'synced'   => 0,
+			'pending'  => 0,
+			'failed'   => 0,
+			'excluded' => 0,
+			'total'    => 0,
 		);
 
 		foreach ( (array) $rows as $row ) {
@@ -88,6 +89,8 @@ class SellerLedger_Transaction_Queries {
 				$counts['synced'] += $count;
 			} elseif ( 'failed' === $row['status'] ) {
 				$counts['failed'] += $count;
+			} elseif ( 'excluded' === $row['status'] ) {
+				$counts['excluded'] += $count;
 			} else {
 				$counts['pending'] += $count;
 			}

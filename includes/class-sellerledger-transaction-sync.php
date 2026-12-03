@@ -138,6 +138,13 @@ class SellerLedger_Transaction_Sync {
 	public function queue_order( $order_id ) {
 		$order = SellerLedger_Transaction_Order::build( array( 'record_id' => $order_id ) );
 
+		if ( $order->loaded && ! $order->sent_by_source() ) {
+			if ( SellerLedger_Order_Sources::in_ledger( $order_id ) ) {
+				as_enqueue_async_action( SellerLedger_Order_Sources_Sync::REMOVE_ORDER_HOOK, array( (int) $order_id, 1 ), self::GROUP_NAME );
+			}
+			return;
+		}
+
 		if ( ! $order->can_queue() ) {
 			return;
 		}
@@ -279,6 +286,12 @@ class SellerLedger_Transaction_Sync {
 		$client = SellerLedger_Integration::api_client( $this->integration->token->get() );
 
 		foreach ( SellerLedger_Transaction_Queries::for_ids( $ids ) as $transaction ) {
+			if ( $transaction->loaded && ! $transaction->sent_by_source() ) {
+				$transaction->status = 'excluded';
+				$transaction->save();
+				continue;
+			}
+
 			if ( ! $transaction->can_sync() ) {
 				continue;
 			}

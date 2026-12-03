@@ -5,7 +5,7 @@
  * Description: Sync your WooCommerce orders and refunds to Seller Ledger and calculate sales tax at checkout.
  * Author: Seller Ledger
  * Author URI: https://www.sellerledger.com
- * Version: 0.2.0
+ * Version: 0.3.0
  * Requires at least: 6.5
  * Requires PHP: 8.0
  * Requires Plugins: woocommerce
@@ -39,7 +39,7 @@ require __DIR__ . '/vendor/autoload.php';
 
 final class SellerLedger_Plugin {
 
-	public static $version                     = '0.2.0';
+	public static $version                     = '0.3.0';
 	public static $minimum_woocommerce_version = '8.8.0';
 
 	public function __construct() {
@@ -61,8 +61,10 @@ final class SellerLedger_Plugin {
 	public static function deactivate() {
 		include_once __DIR__ . '/includes/class-sellerledger-transaction-sync.php';
 		include_once __DIR__ . '/includes/class-sellerledger-woopayments.php';
+		include_once __DIR__ . '/includes/class-sellerledger-order-sources-sync.php';
 		SellerLedger_Transaction_Sync::unschedule();
 		SellerLedger_WooPayments::unschedule();
+		SellerLedger_Order_Sources_Sync::unschedule();
 	}
 
 	public function init() {
@@ -75,6 +77,7 @@ final class SellerLedger_Plugin {
 			include_once 'includes/class-sellerledger-settings.php';
 			include_once 'includes/class-sellerledger-settings-queue.php';
 			include_once 'includes/class-sellerledger-settings-backfill.php';
+			include_once 'includes/class-sellerledger-settings-order-sources.php';
 			include_once 'includes/class-sellerledger-ajax.php';
 			include_once 'includes/class-sellerledger-install.php';
 			include_once 'includes/class-sellerledger-transaction.php';
@@ -82,6 +85,8 @@ final class SellerLedger_Plugin {
 			include_once 'includes/class-sellerledger-transaction-refund.php';
 			include_once 'includes/class-sellerledger-transaction-queries.php';
 			include_once 'includes/class-sellerledger-transaction-sync.php';
+			include_once 'includes/class-sellerledger-order-sources.php';
+			include_once 'includes/class-sellerledger-order-sources-sync.php';
 			include_once 'includes/class-sellerledger-payments.php';
 			include_once 'includes/class-sellerledger-woopayments.php';
 			include_once 'includes/class-sellerledger-cart-tax-request.php';

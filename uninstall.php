@@ -4,8 +4,11 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 require_once __DIR__ . '/includes/class-sellerledger-transaction-sync.php';
 require_once __DIR__ . '/includes/class-sellerledger-woopayments.php';
+require_once __DIR__ . '/includes/class-sellerledger-order-sources.php';
+require_once __DIR__ . '/includes/class-sellerledger-order-sources-sync.php';
 SellerLedger_Transaction_Sync::unschedule();
 SellerLedger_WooPayments::unschedule();
+SellerLedger_Order_Sources_Sync::unschedule();
 
 /**
  * Stored data (connection, settings, sync history) is left intact on uninstall
@@ -22,6 +25,8 @@ if ( defined( 'SELLERLEDGER_UNINSTALL' ) && true === SELLERLEDGER_UNINSTALL ) {
 	SellerLedger_Settings::destroy();
 	SellerLedger_Business::uninstall();
 	SellerLedger_WooPayments::forget();
+	SellerLedger_Order_Sources::forget();
+	SellerLedger_Order_Sources_Sync::forget();
 	delete_option( 'sellerledger-business-name' );
 	delete_option( 'sellerledger-tax-rate-id' );
 }
