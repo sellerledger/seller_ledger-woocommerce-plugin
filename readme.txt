@@ -3,7 +3,7 @@ Contributors: sellerledger
 Tags: woocommerce, accounting, bookkeeping, sales tax, ecommerce
 Requires at least: 6.5
 Tested up to: 7.1
-Stable tag: 0.2.0
+Stable tag: 0.3.0
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -127,6 +127,11 @@ you can reconcile them and close your books each period.
 3. Open the Seller Ledger panel in WooCommerce > Settings and click Connect, or paste your API key.
 
 == Changelog ==
+
+= 0.3.0 =
+* Order sources: choose which orders are sent to Seller Ledger by how they were created and how they were paid, so orders copied in from Shopify, Amazon, eBay or other channels Seller Ledger already imports are not counted twice
+* Unchecking a source removes its orders, with their refunds and payments, from Seller Ledger; checking it again sends them back
+* WooPayments orders are always sent, since WooPayments payouts are matched against them
 
 = 0.2.0 =
 * Orders sync once they are paid, dated when they were placed, instead of waiting for them to be marked completed

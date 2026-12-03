@@ -19,6 +19,7 @@ if ( ! class_exists( 'SellerLedger_Integration' ) ) :
 		public $connection;
 		public $business;
 		public $transaction_sync;
+		public $order_sources;
 		public $tax_calculator;
 		public $woopayments;
 
@@ -117,6 +118,7 @@ if ( ! class_exists( 'SellerLedger_Integration' ) ) :
 			$this->connection       = SellerLedger_Connection::init( $this->token );
 			$this->business         = SellerLedger_Business::init( $this );
 			$this->transaction_sync = SellerLedger_Transaction_Sync::init( $this );
+			$this->order_sources    = SellerLedger_Order_Sources_Sync::init( $this );
 			$this->tax_calculator   = SellerLedger_Tax_Calculator::init( $this );
 			$this->woopayments      = SellerLedger_WooPayments::init( $this );
 			SellerLedger_Order_Status::init( $this );
@@ -165,6 +167,16 @@ if ( ! class_exists( 'SellerLedger_Integration' ) ) :
 					'ajax_url'               => admin_url( 'admin-ajax.php' ),
 					'transaction_sync_nonce' => wp_create_nonce( 'sellerledger-transaction-sync' ),
 					'disconnect_confirm'     => __( 'Disconnect this store from Seller Ledger? New orders stop syncing. Everything already in Seller Ledger stays there.', 'seller-ledger' ),
+					'order_sources_remove'   => array(
+						__( '1 order will be removed from Seller Ledger.', 'seller-ledger' ),
+						/* translators: %d: number of orders */
+						__( '%d orders will be removed from Seller Ledger.', 'seller-ledger' ),
+					),
+					'order_sources_send'     => array(
+						__( '1 order will be sent to Seller Ledger.', 'seller-ledger' ),
+						/* translators: %d: number of orders */
+						__( '%d orders will be sent to Seller Ledger.', 'seller-ledger' ),
+					),
 				)
 			);
 

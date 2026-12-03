@@ -49,8 +49,24 @@ abstract class SellerLedger_Transaction {
 	}
 
 	public function can_sync() {
-		return $this->loaded && $this->syncable_status() && $this->required_fields_present();
+		return $this->loaded && $this->syncable_status() && $this->sent_by_source() && $this->required_fields_present();
 	}
+
+	/**
+	 * Whether the Order sources selection sends the order this transaction belongs to.
+	 *
+	 * @return bool
+	 */
+	public function sent_by_source() {
+		return SellerLedger_Order_Sources::sends( $this->source_order() );
+	}
+
+	/**
+	 * The order whose source decides whether this transaction is sent.
+	 *
+	 * @return WC_Order
+	 */
+	abstract public function source_order();
 
 	public function required_fields_present() {
 		foreach ( $this->required_fields_with_values() as $key => $val ) {

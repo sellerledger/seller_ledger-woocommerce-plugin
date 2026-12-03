@@ -35,6 +35,10 @@ class SellerLedger_Transaction_Refund extends SellerLedger_Transaction {
 		return SellerLedger_Payments::for_refund( $this->order, $this->parent_order );
 	}
 
+	public function source_order() {
+		return $this->parent_order;
+	}
+
 	public function build_params() {
 		$items_params = $this->line_items_to_params();
 
