@@ -29,7 +29,7 @@ mkdir -p "${STAGE}" "${DIST}" "${DEPS}"
 # rm below drops tracked dev tooling, tests, and SVN assets that must not ship.
 git -C "${ROOT}" archive --format=tar HEAD | tar -x -C "${STAGE}"
 ( cd "${STAGE}" && rm -rf \
-	.github tests assets \
+	.github tests assets docs \
 	composer.json composer.lock phpcs.xml.dist phpunit.xml.dist \
 	scoper.inc.php build.sh .gitignore CLAUDE.md \
 	.wp-env.json .wp-env.override.json .wp-env.override.json.example .claude )
