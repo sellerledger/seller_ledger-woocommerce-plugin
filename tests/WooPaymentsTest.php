@@ -244,29 +244,28 @@ class WooPaymentsTest extends TestCase {
 		);
 	}
 
-	public function test_keeps_the_payouts_paid_on_or_after_the_sync_start() {
-		$payouts = $this->payouts_dated( '2026-06-10', '2026-06-01', '2026-05-31' );
+	public function test_keeps_the_payouts_paid_within_the_import_dates() {
+		$payouts = $this->payouts_dated( '2026-07-01', '2026-06-30', '2026-06-01', '2026-05-31' );
 
-		$current = SellerLedger_WooPayments::dated_from( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ) );
+		$kept = SellerLedger_WooPayments::dated_between( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ), strtotime( '2026-06-30 23:59:59 UTC' ) );
 
-		$this->assertSame( array( 'po_2026-06-10', 'po_2026-06-01' ), array_column( $current, 'id' ) );
+		$this->assertSame( array( 'po_2026-06-30', 'po_2026-06-01' ), array_column( $kept, 'id' ) );
 	}
 
-	public function test_history_reads_on_while_a_full_page_is_all_after_the_sync_start() {
-		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, array( 'id' => 'po' ) );
+	public function test_an_import_reads_on_while_a_full_page_is_all_after_its_start() {
+		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, $this->payouts_dated( '2026-06-01' )[0] );
 
-		$this->assertFalse( SellerLedger_WooPayments::last_history_page( $payouts, $payouts ) );
+		$this->assertFalse( SellerLedger_WooPayments::last_import_page( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ) ) );
 	}
 
-	public function test_history_stops_at_a_short_page() {
-		$payouts = $this->payouts_dated( '2026-06-10' );
-
-		$this->assertTrue( SellerLedger_WooPayments::last_history_page( $payouts, $payouts ) );
+	public function test_an_import_stops_at_a_short_page() {
+		$this->assertTrue( SellerLedger_WooPayments::last_import_page( $this->payouts_dated( '2026-06-10' ), strtotime( '2026-06-01 00:00:00 UTC' ) ) );
 	}
 
-	public function test_history_stops_at_a_page_reaching_back_past_the_sync_start() {
-		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, array( 'id' => 'po' ) );
+	public function test_an_import_stops_at_a_page_reaching_back_past_its_start() {
+		$payouts   = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE - 1, $this->payouts_dated( '2026-06-10' )[0] );
+		$payouts[] = $this->payouts_dated( '2026-05-31' )[0];
 
-		$this->assertTrue( SellerLedger_WooPayments::last_history_page( $payouts, array_slice( $payouts, 1 ) ) );
+		$this->assertTrue( SellerLedger_WooPayments::last_import_page( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ) ) );
 	}
 }

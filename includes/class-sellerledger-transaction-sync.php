@@ -14,6 +14,11 @@ class SellerLedger_Transaction_Sync {
 	const BACKFILL_HOOK      = 'sellerledger_backfill';
 	const BATCH_SIZE         = 100;
 	const BACKFILL_PAGE_SIZE = 100;
+	const BACKFILL_ATTEMPTS  = 5;
+	const BACKFILL_RETRY     = 3600;
+	const ORDERS             = 'orders';
+	const PAYOUTS            = 'woopayments';
+	const IMPORT_PAYOUTS     = 'sellerledger_import_payouts';
 
 	public static function init( $integration ) {
 		$instance = new self( $integration );
@@ -43,7 +48,7 @@ class SellerLedger_Transaction_Sync {
 
 		as_unschedule_all_actions( self::QUEUE_NAME, array(), self::GROUP_NAME );
 		as_unschedule_all_actions( self::PROCESS_BATCH_HOOK, array(), self::GROUP_NAME );
-		as_unschedule_all_actions( self::BACKFILL_HOOK, array(), self::GROUP_NAME );
+		as_unschedule_all_actions( self::BACKFILL_HOOK, null, self::GROUP_NAME );
 	}
 
 	public function __construct( $integration ) {
@@ -58,7 +63,7 @@ class SellerLedger_Transaction_Sync {
 		add_action( 'admin_init', array( __CLASS__, 'schedule' ) );
 		add_action( self::QUEUE_NAME, array( $this, 'process_queue' ) );
 		add_action( self::PROCESS_BATCH_HOOK, array( $this, 'process_batch' ), 10, 1 );
-		add_action( self::BACKFILL_HOOK, array( $this, 'run_backfill' ), 10, 3 );
+		add_action( self::BACKFILL_HOOK, array( $this, 'run_backfill' ), 10, 5 );
 		add_action( 'woocommerce_new_order', array( $this, 'queue_order' ) );
 		add_action( 'woocommerce_update_order', array( $this, 'queue_order' ) );
 		add_action( 'woocommerce_order_refunded', array( $this, 'queue_refund' ), 10, 2 );
@@ -69,47 +74,77 @@ class SellerLedger_Transaction_Sync {
 		add_action( 'woocommerce_order_status_cancelled', array( $this, 'cancel_order' ), 10, 2 );
 	}
 
+	/**
+	 * Import the store's history when Seller Ledger's sync start date is new or earlier than
+	 * before. After an update that added payouts to the import, import them once on their own.
+	 */
 	public function initial_backfill() {
+		$start_date = $this->integration->business->sync_start_date();
+		$end_date   = current_time( 'Y-m-d' );
+
 		if ( $this->integration->business->needs_backfill() ) {
-			$start_date = $this->integration->business->sync_start_date();
-			$end_date   = current_time( 'Y-m-d' );
 			$this->schedule_backfill( $start_date, $end_date );
+			return;
+		}
+
+		if ( get_option( self::IMPORT_PAYOUTS ) && $start_date <= $end_date ) {
+			delete_option( self::IMPORT_PAYOUTS );
+			$this->continue_backfill( $start_date, $end_date, 1, self::PAYOUTS );
 		}
 	}
 
 	/**
-	 * Queue a date range for import as a background job. Each run processes one page
-	 * and schedules the next until the range is exhausted, so a large history never
-	 * blocks a web request.
+	 * Import a date range of transactions as a background job: the orders and refunds first,
+	 * then the WooPayments payouts. Each run processes one page and schedules the next, so a
+	 * large history never blocks a web request.
 	 *
 	 * @param string $start_date Inclusive start date (Y-m-d).
 	 * @param string $end_date   Inclusive end date (Y-m-d).
-	 * @param int    $page       Page of results to process.
 	 * @return bool Whether a job was scheduled (or run).
 	 */
-	public function schedule_backfill( $start_date, $end_date, $page = 1 ) {
-		if ( function_exists( 'as_enqueue_async_action' ) ) {
-			if ( 1 === $page && as_has_scheduled_action( self::BACKFILL_HOOK, null, self::GROUP_NAME ) ) {
-				return false;
-			}
-
-			as_enqueue_async_action( self::BACKFILL_HOOK, array( $start_date, $end_date, $page ), self::GROUP_NAME );
-			return true;
+	public function schedule_backfill( $start_date, $end_date ) {
+		if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( self::BACKFILL_HOOK, null, self::GROUP_NAME ) ) {
+			return false;
 		}
 
-		$this->run_backfill( $start_date, $end_date, $page );
+		$this->continue_backfill( $start_date, $end_date, 1, self::ORDERS );
 		return true;
 	}
 
-	public function run_backfill( $start_date, $end_date, $page = 1 ) {
+	private function continue_backfill( $start_date, $end_date, $page, $part, $attempt = 1, $delay = 0 ) {
+		$args = array( $start_date, $end_date, (int) $page, $part, (int) $attempt );
+
+		if ( ! function_exists( 'as_enqueue_async_action' ) ) {
+			$this->run_backfill( ...$args );
+		} elseif ( $delay > 0 ) {
+			as_schedule_single_action( time() + $delay, self::BACKFILL_HOOK, $args, self::GROUP_NAME );
+		} else {
+			as_enqueue_async_action( self::BACKFILL_HOOK, $args, self::GROUP_NAME );
+		}
+	}
+
+	/**
+	 * Import one page of a date range.
+	 *
+	 * @param string $start_date Inclusive start date (Y-m-d).
+	 * @param string $end_date   Inclusive end date (Y-m-d).
+	 * @param int    $page       Page to import.
+	 * @param string $part       orders, or woopayments for the payouts.
+	 * @param int    $attempt    Which attempt at a payouts page this is.
+	 */
+	public function run_backfill( $start_date, $end_date, $page = 1, $part = self::ORDERS, $attempt = 1 ) {
 		$earliest_start_date = $this->integration->business->sync_start_date();
 		$bounded_start_date  = $start_date < $earliest_start_date ? $earliest_start_date : $start_date;
-		$offset              = ( max( 1, (int) $page ) - 1 ) * self::BACKFILL_PAGE_SIZE;
+
+		if ( self::PAYOUTS === $part ) {
+			$this->import_payouts( $start_date, $bounded_start_date, $end_date, (int) $page, (int) $attempt );
+			return;
+		}
 
 		$orders_and_refunds = wc_get_orders(
 			array(
 				'limit'        => self::BACKFILL_PAGE_SIZE,
-				'offset'       => $offset,
+				'offset'       => ( max( 1, (int) $page ) - 1 ) * self::BACKFILL_PAGE_SIZE,
 				'orderby'      => 'date',
 				'order'        => 'ASC',
 				'type'         => array( 'shop_order', 'shop_order_refund' ),
@@ -126,13 +161,29 @@ class SellerLedger_Transaction_Sync {
 			}
 		}
 
-		$count = count( $orders_and_refunds );
+		if ( count( $orders_and_refunds ) >= self::BACKFILL_PAGE_SIZE ) {
+			$this->continue_backfill( $start_date, $end_date, $page + 1, self::ORDERS );
+		} elseif ( SellerLedger_WooPayments::available() ) {
+			$this->continue_backfill( $start_date, $end_date, 1, self::PAYOUTS );
+		}
+	}
 
-		if ( $count >= self::BACKFILL_PAGE_SIZE ) {
-			$this->schedule_backfill( $start_date, $end_date, $page + 1 );
+	private function import_payouts( $start_date, $bounded_start_date, $end_date, $page, $attempt ) {
+		$last = $this->integration->woopayments->import_page( $bounded_start_date, $end_date, $page );
+
+		if ( null === $last ) {
+			if ( $attempt < self::BACKFILL_ATTEMPTS ) {
+				$this->continue_backfill( $start_date, $end_date, $page, self::PAYOUTS, $attempt + 1, self::BACKFILL_RETRY );
+				return;
+			}
+
+			SellerLedger_Logger::error( 'Stopped importing WooPayments payouts; a page kept failing.', array( 'page' => $page ) );
+			return;
 		}
 
-		return $count;
+		if ( ! $last ) {
+			$this->continue_backfill( $start_date, $end_date, $page + 1, self::PAYOUTS );
+		}
 	}
 
 	public function queue_order( $order_id ) {
