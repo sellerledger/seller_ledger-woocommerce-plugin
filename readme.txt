@@ -132,6 +132,7 @@ you can reconcile them and close your books each period.
 * Order sources: choose which orders are sent to Seller Ledger by how they were created and how they were paid, so orders copied in from Shopify, Amazon, eBay or other channels Seller Ledger already imports are not counted twice
 * Unchecking a source removes its orders, with their refunds and payments, from Seller Ledger; checking it again sends them back
 * WooPayments orders are always sent, since WooPayments payouts are matched against them
+* WooPayments payouts are sent back to the date Seller Ledger syncs from, not only the 25 most recent, so older WooPayments orders clear
 
 = 0.2.0 =
 * Orders sync once they are paid, dated when they were placed, instead of waiting for them to be marked completed
