@@ -83,10 +83,13 @@ class SL_Sync_Client {
 }
 
 class SL_Sync_Wpdb {
-	public $prefix   = 'wp_';
-	public $inserted = array();
-	public $ids      = array();
+	public $prefix    = 'wp_';
+	public $inserted  = array();
+	public $ids       = array();
+	public $ledger    = array();
+	public $queries   = array();
 	public $insert_id = 0;
+	private $args     = array();
 
 	public function insert( $table, $data ) {
 		$this->inserted[] = $data;
@@ -95,7 +98,13 @@ class SL_Sync_Wpdb {
 	}
 
 	public function prepare( $sql, ...$args ) {
-		return $sql;
+		$this->args = $args;
+		return $sql . ' ' . wp_json_encode( $args );
+	}
+
+	public function query( $sql ) {
+		$this->queries[] = $sql;
+		return 0;
 	}
 
 	public function get_col( $sql ) {
@@ -103,7 +112,7 @@ class SL_Sync_Wpdb {
 	}
 
 	public function get_var( $sql ) {
-		return 0;
+		return in_array( (int) end( $this->args ), $this->ledger, true ) ? 1 : 0;
 	}
 }
 
@@ -113,11 +122,29 @@ class SL_Sync_Connection {
 	}
 }
 
+class SL_Sync_Business {
+	public function sync_start_date() {
+		return '2026-01-01';
+	}
+}
+
+class SL_Sync_Transaction_Sync {
+	public $queued = array();
+
+	public function queue_order( $order_id ) {
+		$this->queued[] = $order_id;
+	}
+}
+
 class SL_Sync_Integration {
 	public $connection;
+	public $business;
+	public $transaction_sync;
 
 	public function __construct() {
-		$this->connection = new SL_Sync_Connection();
+		$this->connection       = new SL_Sync_Connection();
+		$this->business         = new SL_Sync_Business();
+		$this->transaction_sync = new SL_Sync_Transaction_Sync();
 	}
 }
 
@@ -131,6 +158,7 @@ class SL_Test_Order_Sources_Sync extends SellerLedger_Order_Sources_Sync {
 
 class OrderSourcesSyncTest extends TestCase {
 	private $client;
+	private $integration;
 	private $sync;
 	private $options;
 	private $scheduled;
@@ -144,7 +172,8 @@ class OrderSourcesSyncTest extends TestCase {
 		$wpdb = new SL_Sync_Wpdb();
 
 		$this->client            = new SL_Sync_Client();
-		$this->sync              = new SL_Test_Order_Sources_Sync( new SL_Sync_Integration() );
+		$this->integration       = new SL_Sync_Integration();
+		$this->sync              = new SL_Test_Order_Sources_Sync( $this->integration );
 		$this->sync->test_client = $this->client;
 		$this->scheduled         = array();
 		$this->options           = array(
@@ -176,6 +205,12 @@ class OrderSourcesSyncTest extends TestCase {
 			}
 		);
 		Functions\when( 'wc_get_order' )->justReturn( false );
+		Functions\when( 'wp_json_encode' )->alias( 'json_encode' );
+		Functions\when( 'as_has_scheduled_action' )->alias(
+			function ( $hook, $args ) {
+				return in_array( array( $hook, $args ), $this->scheduled, true );
+			}
+		);
 	}
 
 	protected function tearDown(): void {
@@ -251,11 +286,6 @@ class OrderSourcesSyncTest extends TestCase {
 	private function start( $remove, $send ) {
 		SellerLedger_Order_Sources_Sync::start(
 			array(
-				'created_via'    => array(),
-				'payment_method' => array(),
-			),
-			$this->options[ SellerLedger_Order_Sources::OPTION ],
-			array(
 				'remove' => $remove,
 				'send'   => $send,
 			)
@@ -313,5 +343,84 @@ class OrderSourcesSyncTest extends TestCase {
 
 		$this->assertSame( array(), $this->client->calls );
 		$this->assertSame( array(), $this->scheduled );
+	}
+
+	public function test_removing_closes_the_rows_still_waiting_to_sync_before_recording_the_removal() {
+		global $wpdb;
+		$order = new SL_Sync_Order( 41, 'rest-api', 'shopify_payments', array( new SL_Sync_Refund( 52 ) ) );
+
+		$this->sync->remove( $order, $this->client, 1 );
+
+		$this->assertCount( 2, $wpdb->queries );
+		$this->assertStringContainsString( "SET status = 'excluded'", $wpdb->queries[0] );
+		$this->assertStringContainsString( "status IN ( 'new', 'error' )", $wpdb->queries[0] );
+		$this->assertStringEndsWith( '["wp_sellerledger_queue",41,"order"]', $wpdb->queries[0] );
+		$this->assertStringEndsWith( '["wp_sellerledger_queue",52,"refund"]', $wpdb->queries[1] );
+	}
+
+	public function test_a_failed_removal_does_not_count_toward_progress() {
+		global $wpdb;
+		$wpdb->ids                          = array( 41 );
+		$this->client->failures['order:41'] = 500;
+		$order                              = new SL_Sync_Order( 41, 'rest-api', 'shopify_payments' );
+		Functions\when( 'wc_get_order' )->justReturn( $order );
+		$this->start( 1, 0 );
+
+		$this->sync->remove_page( 1, 0 );
+
+		$this->assertSame( 0, $this->options[ SellerLedger_Order_Sources_Sync::PROGRESS_OPTION ]['remove']['done'] );
+	}
+
+	public function test_a_removal_already_queued_is_not_queued_again() {
+		SellerLedger_Order_Sources_Sync::schedule_removal( 41 );
+		SellerLedger_Order_Sources_Sync::schedule_removal( 41 );
+		$this->scheduled[] = array( SellerLedger_Order_Sources_Sync::REMOVE_ORDER_HOOK, array( 42, 3 ) );
+		SellerLedger_Order_Sources_Sync::schedule_removal( 42 );
+
+		$this->assertSame(
+			array(
+				array( SellerLedger_Order_Sources_Sync::REMOVE_ORDER_HOOK, array( 41, 1 ) ),
+				array( SellerLedger_Order_Sources_Sync::REMOVE_ORDER_HOOK, array( 42, 3 ) ),
+			),
+			$this->scheduled
+		);
+	}
+
+	public function test_a_page_sends_every_order_that_is_sent_and_not_in_seller_ledger() {
+		global $wpdb;
+		$wpdb->ledger = array( 43 );
+		$orders       = array(
+			new SL_Sync_Order( 41, 'rest-api', 'shopify_payments' ),
+			new SL_Sync_Order( 42, 'checkout', 'stripe' ),
+			new SL_Sync_Order( 43, 'checkout', 'stripe' ),
+		);
+		Functions\when( 'wc_get_orders' )->justReturn( $orders );
+		$this->start( 0, 1 );
+		$this->scheduled = array();
+
+		$this->sync->send_page( 1, 1 );
+
+		$this->assertSame( array( 42 ), $this->integration->transaction_sync->queued );
+		$this->assertSame( array(), $this->scheduled );
+		$this->assertNull( SellerLedger_Order_Sources_Sync::progress() );
+	}
+
+	public function test_a_newer_change_takes_over_the_work_an_older_one_had_left() {
+		$this->start( 3, 2 );
+		$this->options[ SellerLedger_Order_Sources_Sync::PROGRESS_OPTION ]['send']['done'] = 1;
+		$this->scheduled = array();
+
+		$this->start( 1, 0 );
+
+		$progress = SellerLedger_Order_Sources_Sync::progress();
+		$this->assertSame( 4, $progress['remove']['total'] );
+		$this->assertSame( 1, $progress['send']['total'] );
+		$this->assertSame(
+			array(
+				array( SellerLedger_Order_Sources_Sync::REMOVE_HOOK, array( 2, 0 ) ),
+				array( SellerLedger_Order_Sources_Sync::SEND_HOOK, array( 2, 1 ) ),
+			),
+			$this->scheduled
+		);
 	}
 }

@@ -164,7 +164,7 @@ class SellerLedger_Settings_Order_Sources {
 		SellerLedger_Order_Sources::save_excluded( $next );
 
 		$changes = SellerLedger_Order_Sources::changes( SellerLedger_Order_Sources::pairs( $this->business->sync_start_date() ), $old, $next );
-		SellerLedger_Order_Sources_Sync::start( $old, $next, $changes );
+		SellerLedger_Order_Sources_Sync::start( $changes );
 	}
 
 	private static function posted( $kind ) {

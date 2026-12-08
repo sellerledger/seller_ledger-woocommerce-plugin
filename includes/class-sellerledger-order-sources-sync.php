@@ -60,38 +60,29 @@ class SellerLedger_Order_Sources_Sync {
 
 	/**
 	 * Start the jobs for a change of selection. A newer change makes any job still running from
-	 * an older one stop at its next page.
+	 * an older one stop at its next page, so the new jobs take over what it had left.
 	 *
-	 * @param array $old     Unchecked values before.
-	 * @param array $next    Unchecked values after.
 	 * @param array $changes remove and send counts from SellerLedger_Order_Sources::changes().
 	 */
-	public static function start( $old, $next, $changes ) {
-		$run = (int) get_option( self::RUN_OPTION, 0 ) + 1;
+	public static function start( $changes ) {
+		$left = self::progress();
+		$run  = (int) get_option( self::RUN_OPTION, 0 ) + 1;
 		update_option( self::RUN_OPTION, $run, false );
 
-		update_option(
-			self::PROGRESS_OPTION,
-			array(
-				'run'      => $run,
-				'previous' => $old,
-				'remove'   => array(
-					'done'  => 0,
-					'total' => (int) $changes['remove'],
-				),
-				'send'     => array(
-					'done'  => 0,
-					'total' => (int) $changes['send'],
-				),
-			),
-			false
-		);
+		$progress = array( 'run' => $run );
+		foreach ( array( 'remove', 'send' ) as $job ) {
+			$progress[ $job ] = array(
+				'done'  => 0,
+				'total' => (int) $changes[ $job ] + ( $left ? $left[ $job ]['total'] - $left[ $job ]['done'] : 0 ),
+			);
+		}
+		update_option( self::PROGRESS_OPTION, $progress, false );
 
-		if ( $changes['remove'] > 0 ) {
+		if ( $progress['remove']['total'] > 0 ) {
 			as_enqueue_async_action( self::REMOVE_HOOK, array( $run, 0 ), SellerLedger_Transaction_Sync::GROUP_NAME );
 		}
 
-		if ( $changes['send'] > 0 ) {
+		if ( $progress['send']['total'] > 0 ) {
 			as_enqueue_async_action( self::SEND_HOOK, array( $run, 1 ), SellerLedger_Transaction_Sync::GROUP_NAME );
 		}
 	}
@@ -138,8 +129,9 @@ class SellerLedger_Order_Sources_Sync {
 				continue;
 			}
 
-			$this->remove( $order, $client, 1 );
-			self::advance( $run, 'remove' );
+			if ( $this->remove( $order, $client, 1 ) ) {
+				self::advance( $run, 'remove' );
+			}
 		}
 
 		if ( count( $ids ) >= self::PAGE_SIZE ) {
@@ -150,7 +142,9 @@ class SellerLedger_Order_Sources_Sync {
 	}
 
 	/**
-	 * Queue one page of the orders that the change made sendable and that are not in Seller Ledger.
+	 * Queue one page of the orders that are sent and not in Seller Ledger. It does not look at
+	 * which orders the selection before sent: a newer change stops this job, and the job it
+	 * starts has to pick up what this one had not reached.
 	 *
 	 * @param int $run  The selection change this job belongs to.
 	 * @param int $page Page of orders in the sync window.
@@ -160,9 +154,7 @@ class SellerLedger_Order_Sources_Sync {
 			return;
 		}
 
-		$progress = get_option( self::PROGRESS_OPTION );
-		$previous = $progress['previous'];
-		$orders   = wc_get_orders(
+		$orders = wc_get_orders(
 			array(
 				'limit'        => self::PAGE_SIZE,
 				'offset'       => ( max( 1, (int) $page ) - 1 ) * self::PAGE_SIZE,
@@ -175,9 +167,7 @@ class SellerLedger_Order_Sources_Sync {
 		);
 
 		foreach ( $orders as $order ) {
-			$was_sent = SellerLedger_Order_Sources::allows( $order->get_created_via(), $order->get_payment_method(), $previous );
-
-			if ( $was_sent || ! SellerLedger_Order_Sources::sends( $order ) || SellerLedger_Order_Sources::in_ledger( $order->get_id() ) ) {
+			if ( ! SellerLedger_Order_Sources::sends( $order ) || SellerLedger_Order_Sources::in_ledger( $order->get_id() ) ) {
 				continue;
 			}
 
@@ -190,6 +180,21 @@ class SellerLedger_Order_Sources_Sync {
 		} else {
 			self::finish( $run, 'send' );
 		}
+	}
+
+	/**
+	 * Queue the removal of an order that is no longer sent, unless one is queued already.
+	 *
+	 * @param int $order_id Order id.
+	 */
+	public static function schedule_removal( $order_id ) {
+		foreach ( range( 1, self::MAX_ATTEMPTS ) as $attempt ) {
+			if ( as_has_scheduled_action( self::REMOVE_ORDER_HOOK, array( (int) $order_id, $attempt ), SellerLedger_Transaction_Sync::GROUP_NAME ) ) {
+				return;
+			}
+		}
+
+		as_enqueue_async_action( self::REMOVE_ORDER_HOOK, array( (int) $order_id, 1 ), SellerLedger_Transaction_Sync::GROUP_NAME );
 	}
 
 	/**
@@ -284,7 +289,19 @@ class SellerLedger_Order_Sources_Sync {
 		$order->add_order_note( sprintf( __( 'Could not remove this order from Seller Ledger: %s', 'seller-ledger' ), $error->getMessage() ) );
 	}
 
+	/**
+	 * Record that a transaction is out of Seller Ledger. Its rows still waiting to sync are closed
+	 * first, so none of them syncs later under an id older than this one, and the row recording
+	 * the removal is always the newest.
+	 *
+	 * @param int    $record_id   Order or refund id.
+	 * @param string $record_type order or refund.
+	 */
 	private static function mark_excluded( $record_id, $record_type ) {
+		global $wpdb;
+
+		$wpdb->query( $wpdb->prepare( "UPDATE %i SET status = 'excluded' WHERE record_id = %d AND record_type = %s AND status IN ( 'new', 'error' )", SellerLedger_Transaction::table_name(), (int) $record_id, $record_type ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+
 		$transaction = 'order' === $record_type
 			? SellerLedger_Transaction_Order::build( array( 'record_id' => $record_id ) )
 			: SellerLedger_Transaction_Refund::build( array( 'record_id' => $record_id ) );
