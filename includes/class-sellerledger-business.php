@@ -53,7 +53,7 @@ class SellerLedger_Business {
 	private function update_sync_start_date() {
 		$stored_date = get_option( self::SYNC_START_DATE_OPTION );
 
-		if ( ! $stored_date || ( $stored_date < $this->sync_start_date() ) ) {
+		if ( ! $stored_date || $this->sync_start_date() < $stored_date ) {
 			$this->needs_backfill = true;
 		}
 

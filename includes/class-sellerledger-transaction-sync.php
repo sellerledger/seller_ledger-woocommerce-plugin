@@ -76,14 +76,19 @@ class SellerLedger_Transaction_Sync {
 
 	/**
 	 * Import the store's history when Seller Ledger's sync start date is new or earlier than
-	 * before. After an update that added payouts to the import, import them once on their own.
+	 * before. This replaces any import still queued, which covers less: one from Import
+	 * transactions, or a retry left from before the store reconnected. After an update that
+	 * added payouts to the import, import them once on their own.
 	 */
 	public function initial_backfill() {
 		$start_date = $this->integration->business->sync_start_date();
 		$end_date   = current_time( 'Y-m-d' );
 
 		if ( $this->integration->business->needs_backfill() ) {
-			$this->schedule_backfill( $start_date, $end_date );
+			if ( function_exists( 'as_unschedule_all_actions' ) ) {
+				as_unschedule_all_actions( self::BACKFILL_HOOK, null, self::GROUP_NAME );
+			}
+			$this->continue_backfill( $start_date, $end_date, 1, self::ORDERS );
 			return;
 		}
 

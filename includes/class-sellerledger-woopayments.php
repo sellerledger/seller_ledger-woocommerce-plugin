@@ -152,7 +152,8 @@ class SellerLedger_WooPayments {
 	}
 
 	/**
-	 * Send every recent payout that is new or has changed status since it was last sent.
+	 * Send every recent payout that is new or has changed status since it was last sent, oldest
+	 * first, so a payment is in Seller Ledger before a later payout refunds it.
 	 */
 	public function sync() {
 		$connection_id = $this->ready();
@@ -160,14 +161,15 @@ class SellerLedger_WooPayments {
 			return;
 		}
 
-		$this->send_payouts( $connection_id, $this->payouts_page( 1 ) ?? array() );
+		$this->send_payouts( $connection_id, array_reverse( $this->payouts_page( 1 ) ?? array() ) );
 	}
 
 	/**
 	 * Send one page of the payouts dated in a range, for the transaction import, which reads
-	 * them page by page after the range's orders. Pages run newest first, so a page that reaches
-	 * back past the range's start, or comes back short, is the last. Payouts already sent are
-	 * sent again, as the import sends its orders again.
+	 * them page by page after the range's orders. Pages run oldest first, so each payment is in
+	 * Seller Ledger before a later payout refunds it, and a page that reaches past the range's
+	 * end, or comes back short, is the last. Payouts already sent are sent again, as the import
+	 * sends its orders again.
 	 *
 	 * @param string $start_date First day of the range (Y-m-d).
 	 * @param string $end_date   Last day of the range (Y-m-d).
@@ -176,7 +178,7 @@ class SellerLedger_WooPayments {
 	 */
 	public function import_page( $start_date, $end_date, $page ) {
 		$connection_id = $this->ready();
-		$payouts       = $connection_id ? $this->payouts_page( (int) $page ) : null;
+		$payouts       = $connection_id ? $this->payouts_page( (int) $page, 'asc' ) : null;
 		if ( null === $payouts ) {
 			return null;
 		}
@@ -188,7 +190,7 @@ class SellerLedger_WooPayments {
 			return null;
 		}
 
-		return self::last_import_page( $payouts, $from );
+		return self::last_import_page( $payouts, $to );
 	}
 
 	/**
@@ -212,15 +214,32 @@ class SellerLedger_WooPayments {
 	}
 
 	/**
-	 * Whether a page of payouts, newest first, is the last one an import from a date needs: it
-	 * is short, or its oldest payout is before that date.
+	 * Whether a page of payouts, oldest first, is the last one an import up to a date needs: it
+	 * is short, or its newest payout is after that date.
 	 *
 	 * @param array $payouts Every payout on the page.
-	 * @param int   $from    Unix time the import starts at.
+	 * @param int   $to      Unix time the import ends at.
 	 * @return bool
 	 */
-	public static function last_import_page( $payouts, $from ) {
-		return count( $payouts ) < self::PAYOUT_PAGE_SIZE || self::paid_at( end( $payouts ) ) < $from;
+	public static function last_import_page( $payouts, $to ) {
+		return count( $payouts ) < self::PAYOUT_PAGE_SIZE || self::paid_at( end( $payouts ) ) > $to;
+	}
+
+	/**
+	 * A payout's transactions with its payments first, so a refund in the same payout finds
+	 * the payment it returns.
+	 *
+	 * @param array $transactions WooPayments transactions.
+	 * @return array
+	 */
+	public static function payments_first( $transactions ) {
+		usort(
+			$transactions,
+			function ( $a, $b ) {
+				return (int) ! in_array( $a['type'] ?? '', self::PAYMENT_TYPES, true ) <=> (int) ! in_array( $b['type'] ?? '', self::PAYMENT_TYPES, true );
+			}
+		);
+		return $transactions;
 	}
 
 	private static function paid_at( $payout ) {
@@ -266,7 +285,7 @@ class SellerLedger_WooPayments {
 			try {
 				$categories = $categories ?? self::category_ids( $client );
 				$currency   = strtoupper( (string) ( $payout['currency'] ?? '' ) );
-				foreach ( $found as $transaction ) {
+				foreach ( self::payments_first( $found ) as $transaction ) {
 					self::send_transaction( $client, $connection_id, $transaction, $id, $currency, $categories );
 				}
 				self::send_payout( $client, $connection_id, self::map_payout( $payout ) );
@@ -382,7 +401,19 @@ class SellerLedger_WooPayments {
 	 *              before the plugin started sending payouts; the refund is then sent as a
 	 *              transaction instead.
 	 */
-	private static function send_refund( $client, $connection_id, $transaction, $payout_id, $currency ) {
+	/**
+	 * Send a refund under the payment it returns. Once it is there, a copy sent earlier as a
+	 * plain transaction, from before Seller Ledger had the payment, is deleted.
+	 *
+	 * @param SellerLedger\Client $client        API client.
+	 * @param string              $connection_id Seller Ledger connection id.
+	 * @param array               $transaction   WooPayments refund transaction.
+	 * @param string              $payout_id     WooPayments payout id.
+	 * @param string              $currency      Payout currency.
+	 * @return bool Whether it was sent as a refund; false when Seller Ledger has no such payment.
+	 * @throws SellerLedger\Exception For any failure other than not found.
+	 */
+	public static function send_refund( $client, $connection_id, $transaction, $payout_id, $currency ) {
 		$refund     = self::map_refund( $transaction, $payout_id, $currency );
 		$payment_id = self::payment_transaction_id( $transaction );
 
@@ -395,13 +426,19 @@ class SellerLedger_WooPayments {
 					return $client->createPaymentRefund( $connection_id, $payment_id, $refund );
 				}
 			);
-			return true;
 		} catch ( SellerLedger\Exception $e ) {
 			if ( 404 !== (int) $e->getCode() ) {
 				throw $e;
 			}
 			return false;
 		}
+
+		SellerLedger_Order_Sources_Sync::delete_ignoring_missing(
+			function () use ( $client, $refund ) {
+				return $client->deleteTransaction( $refund['transaction_id'] );
+			}
+		);
+		return true;
 	}
 
 	private static function send_payout( $client, $connection_id, $payout ) {
@@ -598,14 +635,21 @@ class SellerLedger_WooPayments {
 		return true;
 	}
 
-	protected function payouts_page( $page ) {
+	/**
+	 * A page of payouts by date.
+	 *
+	 * @param int    $page      Page number.
+	 * @param string $direction desc for newest first, asc for oldest first.
+	 * @return array|null
+	 */
+	protected function payouts_page( $page, $direction = 'desc' ) {
 		return $this->rest_get(
 			'/wc/v3/payments/deposits',
 			array(
 				'page'      => $page,
 				'pagesize'  => self::PAYOUT_PAGE_SIZE,
 				'sort'      => 'date',
-				'direction' => 'desc',
+				'direction' => $direction,
 			)
 		);
 	}

@@ -191,11 +191,19 @@ class TransactionImportTest extends TestCase {
 		$this->assertSame( array(), $this->scheduled );
 	}
 
-	public function test_a_new_or_earlier_sync_start_imports_every_transaction_since() {
+	public function test_a_new_or_earlier_sync_start_replaces_any_queued_import_with_every_transaction_since() {
 		$this->integration->business->needs_backfill = true;
+		$this->pending                               = true;
+		$unscheduled                                 = array();
+		Functions\when( 'as_unschedule_all_actions' )->alias(
+			function ( $hook, $args ) use ( &$unscheduled ) {
+				$unscheduled[] = array( $hook, $args );
+			}
+		);
 
 		$this->sync->initial_backfill();
 
+		$this->assertSame( array( array( SellerLedger_Transaction_Sync::BACKFILL_HOOK, null ) ), $unscheduled );
 		$this->assertSame( array( array( 'now', array( '2026-01-01', '2026-12-08', 1, 'orders', 1 ) ) ), $this->scheduled );
 	}
 
