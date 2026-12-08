@@ -138,6 +138,13 @@ class SellerLedger_Transaction_Sync {
 	public function queue_order( $order_id ) {
 		$order = SellerLedger_Transaction_Order::build( array( 'record_id' => $order_id ) );
 
+		if ( $order->loaded && ! $order->sent_by_source() ) {
+			if ( SellerLedger_Order_Sources::in_ledger( $order_id ) ) {
+				SellerLedger_Order_Sources_Sync::schedule_removal( $order_id );
+			}
+			return;
+		}
+
 		if ( ! $order->can_queue() ) {
 			return;
 		}
@@ -265,6 +272,25 @@ class SellerLedger_Transaction_Sync {
 	}
 
 	/**
+	 * Keep a queued transaction whose order is no longer sent out of Seller Ledger. When the order
+	 * is in Seller Ledger the removal takes it out and closes this row; marking the row here
+	 * would make the order look removed before it is.
+	 *
+	 * @param SellerLedger_Transaction $transaction Queued transaction.
+	 */
+	private function hold_back( $transaction ) {
+		$order = $transaction->source_order();
+
+		if ( $order && SellerLedger_Order_Sources::in_ledger( $order->get_id() ) ) {
+			SellerLedger_Order_Sources_Sync::schedule_removal( $order->get_id() );
+			return;
+		}
+
+		$transaction->status = 'excluded';
+		$transaction->save();
+	}
+
+	/**
 	 * Sync one batch of queued transactions.
 	 *
 	 * @param array $queue_ids Queue row ids.
@@ -279,6 +305,11 @@ class SellerLedger_Transaction_Sync {
 		$client = SellerLedger_Integration::api_client( $this->integration->token->get() );
 
 		foreach ( SellerLedger_Transaction_Queries::for_ids( $ids ) as $transaction ) {
+			if ( $transaction->loaded && ! $transaction->sent_by_source() ) {
+				$this->hold_back( $transaction );
+				continue;
+			}
+
 			if ( ! $transaction->can_sync() ) {
 				continue;
 			}

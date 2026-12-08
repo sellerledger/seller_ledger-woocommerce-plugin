@@ -42,6 +42,13 @@ class SellerLedger_Order_Status {
 	private static function status_html( $order ) {
 		$transaction = SellerLedger_Transaction_Order::build( array( 'record_id' => $order->get_id() ) );
 
+		if ( ! SellerLedger_Order_Sources::sends( $order ) ) {
+			$sources_url = admin_url( 'admin.php?page=wc-settings&tab=' . SellerLedger_Settings::$tab_id . '&section=order_sources' );
+			/* translators: %s: why the order is not sent, e.g. orders paid with Shopify Payments are not sent */
+			return '<p>' . sprintf( esc_html__( 'Not sent to Seller Ledger: %s.', 'seller-ledger' ), esc_html( SellerLedger_Order_Sources::reason( $order, SellerLedger_Order_Sources::excluded() ) ) ) . '</p>'
+				. '<p><a href="' . esc_url( $sources_url ) . '">' . esc_html__( 'Change order sources', 'seller-ledger' ) . '</a></p>';
+		}
+
 		if ( ! $transaction->syncable_status() ) {
 			return '<p>' . esc_html__( 'This order will sync to Seller Ledger once it is paid.', 'seller-ledger' ) . '</p>';
 		}

@@ -54,6 +54,14 @@ if ( ! class_exists( 'SellerLedger_Settings' ) ) :
 		}
 
 		public static function save() {
+			global $current_section;
+
+			if ( SellerLedger_Settings_Order_Sources::SECTION === $current_section ) {
+				$order_sources = new SellerLedger_Settings_Order_Sources( SellerLedger()->business );
+				$order_sources->save();
+				return;
+			}
+
 			$settings = self::get_settings_attributes();
 			WC_Admin_Settings::save_fields( $settings );
 		}
@@ -105,7 +113,8 @@ if ( ! class_exists( 'SellerLedger_Settings' ) ) :
 			);
 
 			if ( SellerLedger()->active() ) {
-				$sections['transactions'] = __( 'Transactions', 'seller-ledger' );
+				$sections['transactions']                                 = __( 'Transactions', 'seller-ledger' );
+				$sections[ SellerLedger_Settings_Order_Sources::SECTION ] = __( 'Order sources', 'seller-ledger' );
 			}
 
 			return $sections;
@@ -463,6 +472,9 @@ if ( ! class_exists( 'SellerLedger_Settings' ) ) :
 				echo '<h3>' . esc_html__( 'Transaction history', 'seller-ledger' ) . '</h3>';
 				$queue = new SellerLedger_Settings_Queue();
 				$queue->render();
+			} elseif ( SellerLedger_Settings_Order_Sources::SECTION === $current_section && SellerLedger()->active() ) {
+				$order_sources = new SellerLedger_Settings_Order_Sources( SellerLedger()->business );
+				$order_sources->render();
 			}
 		}
 	}

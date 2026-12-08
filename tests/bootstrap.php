@@ -16,3 +16,9 @@ require_once dirname( __DIR__ ) . '/includes/class-sellerledger-tax-calculator.p
 require_once dirname( __DIR__ ) . '/includes/class-sellerledger-payments.php';
 require_once dirname( __DIR__ ) . '/includes/class-sellerledger-woopayments.php';
 require_once dirname( __DIR__ ) . '/includes/class-sellerledger-transaction.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-logger.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-transaction-order.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-transaction-refund.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-transaction-sync.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-order-sources.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-order-sources-sync.php';

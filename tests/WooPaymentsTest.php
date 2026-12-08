@@ -231,4 +231,42 @@ class WooPaymentsTest extends TestCase {
 
 		$this->assertNull( $rows );
 	}
+
+	private function payouts_dated( ...$days ) {
+		return array_map(
+			function ( $day ) {
+				return array(
+					'id'   => 'po_' . $day,
+					'date' => strtotime( $day . ' 00:00:00 UTC' ) * 1000,
+				);
+			},
+			$days
+		);
+	}
+
+	public function test_keeps_the_payouts_paid_on_or_after_the_sync_start() {
+		$payouts = $this->payouts_dated( '2026-06-10', '2026-06-01', '2026-05-31' );
+
+		$current = SellerLedger_WooPayments::dated_from( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ) );
+
+		$this->assertSame( array( 'po_2026-06-10', 'po_2026-06-01' ), array_column( $current, 'id' ) );
+	}
+
+	public function test_history_reads_on_while_a_full_page_is_all_after_the_sync_start() {
+		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, array( 'id' => 'po' ) );
+
+		$this->assertFalse( SellerLedger_WooPayments::last_history_page( $payouts, $payouts ) );
+	}
+
+	public function test_history_stops_at_a_short_page() {
+		$payouts = $this->payouts_dated( '2026-06-10' );
+
+		$this->assertTrue( SellerLedger_WooPayments::last_history_page( $payouts, $payouts ) );
+	}
+
+	public function test_history_stops_at_a_page_reaching_back_past_the_sync_start() {
+		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, array( 'id' => 'po' ) );
+
+		$this->assertTrue( SellerLedger_WooPayments::last_history_page( $payouts, array_slice( $payouts, 1 ) ) );
+	}
 }

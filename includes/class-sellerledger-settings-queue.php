@@ -45,6 +45,9 @@ class SellerLedger_Settings_Queue extends WP_List_Table {
 				if ( 'new' === $status ) {
 					return esc_html__( 'Pending', 'seller-ledger' );
 				}
+				if ( 'excluded' === $status ) {
+					return esc_html__( 'Not sent', 'seller-ledger' );
+				}
 				return esc_html( ucfirst( $status ) );
 			case 'order_status':
 				$wc_order = isset( $this->orders[ $record->record_id ] ) ? $this->orders[ $record->record_id ] : null;

@@ -3,6 +3,7 @@
  *
  * 1. Connection status
  * 2. Import status
+ * 3. Order sources
  */
 
 /* 1. Connection status */
@@ -21,4 +22,27 @@
 /* 2. Import status */
 .sellerledger-sync-status {
 	margin-left: 8px;
+}
+
+/* 3. Order sources */
+.sellerledger-order-sources-table {
+	max-width: 960px;
+	margin-bottom: 16px;
+}
+
+.sellerledger-order-sources-table th.check-column {
+	padding-left: 10px;
+}
+
+.sellerledger-order-sources-table thead th.check-column {
+	padding: 8px 10px;
+	vertical-align: middle;
+}
+
+.sellerledger-order-sources-table tbody th.check-column {
+	vertical-align: top;
+}
+
+.sellerledger-order-sources-table .description {
+	margin: 4px 0 0;
 }

@@ -28,6 +28,10 @@ class SellerLedger_Transaction_Order extends SellerLedger_Transaction {
 		return SellerLedger_Payments::for_order( $this->order );
 	}
 
+	public function source_order() {
+		return $this->order;
+	}
+
 	public function build_optional_params() {
 		return array_merge(
 			parent::build_optional_params(),

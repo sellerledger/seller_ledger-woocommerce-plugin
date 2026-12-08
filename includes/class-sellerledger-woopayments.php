@@ -22,12 +22,15 @@ class SellerLedger_WooPayments {
 
 	const CONNECTION_ID_OPTION  = 'sellerledger-woopayments-connection-id';
 	const SENT_OPTION           = 'sellerledger-woopayments-sent-payouts';
+	const HISTORY_OPTION        = 'sellerledger-woopayments-history-sent-back-to';
 	const SYNC_HOOK             = 'sellerledger_woopayments_sync';
+	const HISTORY_HOOK          = 'sellerledger_woopayments_history';
 	const SYNC_INTERVAL         = 3600;
 	const PAYOUT_PAGE_SIZE      = 25;
 	const TRANSACTION_PAGE_SIZE = 100;
 	const CATEGORY_PAGE_SIZE    = 100;
 	const SENT_LIMIT            = 500;
+	const HISTORY_ATTEMPTS      = 5;
 
 	/**
 	 * Payout statuses worth sending: paid ones are final, in-transit ones are resent when they land.
@@ -95,11 +98,13 @@ class SellerLedger_WooPayments {
 	public static function forget() {
 		delete_option( self::CONNECTION_ID_OPTION );
 		delete_option( self::SENT_OPTION );
+		delete_option( self::HISTORY_OPTION );
 	}
 
 	public static function unschedule() {
 		if ( function_exists( 'as_unschedule_all_actions' ) ) {
 			as_unschedule_all_actions( self::SYNC_HOOK, array(), SellerLedger_Transaction_Sync::GROUP_NAME );
+			as_unschedule_all_actions( self::HISTORY_HOOK, null, SellerLedger_Transaction_Sync::GROUP_NAME );
 		}
 	}
 
@@ -109,14 +114,32 @@ class SellerLedger_WooPayments {
 		}
 
 		add_action( 'admin_init', array( $this, 'ensure_connection' ) );
-		add_action( 'admin_init', array( __CLASS__, 'schedule' ) );
+		add_action( 'admin_init', array( $this, 'schedule' ) );
 		add_action( self::SYNC_HOOK, array( $this, 'sync' ) );
+		add_action( self::HISTORY_HOOK, array( $this, 'sync_history' ), 10, 2 );
 	}
 
-	public static function schedule() {
+	public function schedule() {
 		if ( ! as_has_scheduled_action( self::SYNC_HOOK ) ) {
 			as_schedule_recurring_action( time(), self::SYNC_INTERVAL, self::SYNC_HOOK, array(), SellerLedger_Transaction_Sync::GROUP_NAME );
 		}
+
+		if ( self::history_needed( $this->integration->business->sync_start_date() ) && ! as_has_scheduled_action( self::HISTORY_HOOK ) ) {
+			as_enqueue_async_action( self::HISTORY_HOOK, array( 1, 1 ), SellerLedger_Transaction_Sync::GROUP_NAME );
+		}
+	}
+
+	/**
+	 * Whether older payouts still have to be sent: none have been, or the date Seller Ledger syncs
+	 * from has moved earlier than the one they were sent back to, as the order backfill does.
+	 *
+	 * @param string $start_date Date Seller Ledger syncs from (Y-m-d).
+	 * @return bool
+	 */
+	public static function history_needed( $start_date ) {
+		$sent_back_to = (string) get_option( self::HISTORY_OPTION, '' );
+
+		return '' === $sent_back_to || $start_date < $sent_back_to;
 	}
 
 	/**
@@ -152,21 +175,107 @@ class SellerLedger_WooPayments {
 	}
 
 	/**
-	 * Send every recent payout that is new or has changed status since it was last sent: each
-	 * payment in it with its fee, each refund under the payment it returns, everything else as a
-	 * transaction with the payout's id, and then the payout itself.
+	 * Send every recent payout that is new or has changed status since it was last sent.
 	 */
 	public function sync() {
-		$connection_id = $this->ensure_connection();
-		if ( ! $connection_id || ! $this->act_as_connected_user() ) {
+		$connection_id = $this->ready();
+		if ( ! $connection_id ) {
 			return;
 		}
 
+		$this->send_payouts( $connection_id, $this->payouts_page( 1 ) ?? array() );
+	}
+
+	/**
+	 * Send one page of older payouts, back to the date Seller Ledger syncs from, and queue the
+	 * next page. The recurring sync reads only the newest page, so without this a store's
+	 * payouts before it never reach Seller Ledger and the orders they paid stay uncleared. Newer
+	 * payouts arriving between pages only push payouts already sent onto the next page. A page
+	 * that still fails after its last attempt stops the job unfinished, and the next admin page
+	 * load starts it again.
+	 *
+	 * @param int $page    Page of payouts, newest first.
+	 * @param int $attempt Which attempt at this page this is.
+	 */
+	public function sync_history( $page, $attempt = 1 ) {
+		$start_date = $this->integration->business->sync_start_date();
+		$start      = strtotime( $start_date . ' 00:00:00 UTC' );
+		if ( ! self::history_needed( $start_date ) || $start > time() ) {
+			return;
+		}
+
+		$connection_id = $this->ready();
+		if ( ! $connection_id ) {
+			return;
+		}
+
+		$payouts = $this->payouts_page( (int) $page );
+		$current = null === $payouts ? array() : self::dated_from( $payouts, $start );
+
+		if ( null === $payouts || ! $this->send_payouts( $connection_id, $current ) ) {
+			if ( $attempt < self::HISTORY_ATTEMPTS ) {
+				as_schedule_single_action( time() + self::SYNC_INTERVAL, self::HISTORY_HOOK, array( (int) $page, (int) $attempt + 1 ), SellerLedger_Transaction_Sync::GROUP_NAME );
+				return;
+			}
+
+			SellerLedger_Logger::error( 'Stopped sending older WooPayments payouts; a page kept failing.', array( 'page' => $page ) );
+			return;
+		}
+
+		if ( self::last_history_page( $payouts, $current ) ) {
+			update_option( self::HISTORY_OPTION, $start_date, false );
+			return;
+		}
+
+		as_enqueue_async_action( self::HISTORY_HOOK, array( (int) $page + 1, 1 ), SellerLedger_Transaction_Sync::GROUP_NAME );
+	}
+
+	/**
+	 * The payouts paid on or after a date.
+	 *
+	 * @param array $payouts WooPayments payouts.
+	 * @param int   $start   Unix time.
+	 * @return array
+	 */
+	public static function dated_from( $payouts, $start ) {
+		return array_values(
+			array_filter(
+				$payouts,
+				function ( $payout ) use ( $start ) {
+					return (int) floor( (int) ( $payout['date'] ?? 0 ) / 1000 ) >= $start;
+				}
+			)
+		);
+	}
+
+	/**
+	 * Whether a page of payouts, newest first, is the last one history needs: it is short, or
+	 * it reaches back past the date Seller Ledger syncs from.
+	 *
+	 * @param array $payouts Every payout on the page.
+	 * @param array $current The ones on or after that date.
+	 * @return bool
+	 */
+	public static function last_history_page( $payouts, $current ) {
+		return count( $payouts ) < self::PAYOUT_PAGE_SIZE || count( $current ) < count( $payouts );
+	}
+
+	/**
+	 * Send each payout that is new or has changed status since it was last sent: each payment in
+	 * it with its fee, each refund under the payment it returns, everything else as a transaction
+	 * with the payout's id, and then the payout itself.
+	 *
+	 * @param string $connection_id Seller Ledger connection id.
+	 * @param array  $payouts       WooPayments payouts.
+	 * @return bool Whether every payout that needed sending was sent.
+	 */
+	protected function send_payouts( $connection_id, $payouts ) {
 		$client     = SellerLedger_Integration::api_client( $this->integration->token->get() );
 		$sent       = (array) get_option( self::SENT_OPTION, array() );
 		$categories = null;
+		$complete   = true;
 
-		foreach ( $this->recent_payouts() ?? array() as $payout ) {
+		foreach ( $payouts as $payout ) {
 			$status = (string) ( $payout['status'] ?? '' );
 			$id     = (string) ( $payout['id'] ?? '' );
 
@@ -182,6 +291,7 @@ class SellerLedger_WooPayments {
 
 			$found = $this->payout_transactions( $id );
 			if ( null === $found ) {
+				$complete = false;
 				continue;
 			}
 
@@ -195,10 +305,24 @@ class SellerLedger_WooPayments {
 				$sent[ $id ] = $status;
 			} catch ( SellerLedger\Exception $e ) {
 				SellerLedger_Logger::error( 'Could not send WooPayments payout ' . $id . ': ' . $e->getMessage(), array( 'payout' => $id ) );
+				$complete = false;
 			}
 		}
 
 		update_option( self::SENT_OPTION, array_slice( $sent, -self::SENT_LIMIT, null, true ), false );
+
+		return $complete;
+	}
+
+	/**
+	 * The Seller Ledger connection id, once the job can act for the store.
+	 *
+	 * @return string|null
+	 */
+	protected function ready() {
+		$connection_id = $this->ensure_connection();
+
+		return $connection_id && $this->act_as_connected_user() ? $connection_id : null;
 	}
 
 	/**
@@ -222,7 +346,12 @@ class SellerLedger_WooPayments {
 	public static function category_ids( $client ) {
 		$categories = self::collect_pages(
 			function ( $page ) use ( $client ) {
-				return (array) $client->getCategories( array( 'page' => $page, 'per_page' => self::CATEGORY_PAGE_SIZE ) );
+				return (array) $client->getCategories(
+					array(
+						'page'     => $page,
+						'per_page' => self::CATEGORY_PAGE_SIZE,
+					)
+				);
 			},
 			self::CATEGORY_PAGE_SIZE
 		);
@@ -501,11 +630,11 @@ class SellerLedger_WooPayments {
 		return true;
 	}
 
-	private function recent_payouts() {
+	protected function payouts_page( $page ) {
 		return $this->rest_get(
 			'/wc/v3/payments/deposits',
 			array(
-				'page'      => 1,
+				'page'      => $page,
 				'pagesize'  => self::PAYOUT_PAGE_SIZE,
 				'sort'      => 'date',
 				'direction' => 'desc',
