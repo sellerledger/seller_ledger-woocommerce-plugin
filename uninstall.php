@@ -6,9 +6,11 @@ require_once __DIR__ . '/includes/class-sellerledger-transaction-sync.php';
 require_once __DIR__ . '/includes/class-sellerledger-woopayments.php';
 require_once __DIR__ . '/includes/class-sellerledger-order-sources.php';
 require_once __DIR__ . '/includes/class-sellerledger-order-sources-sync.php';
+require_once __DIR__ . '/includes/class-sellerledger-tax-calculator.php';
 SellerLedger_Transaction_Sync::unschedule();
 SellerLedger_WooPayments::unschedule();
 SellerLedger_Order_Sources_Sync::unschedule();
+SellerLedger_Tax_Calculator::unschedule();
 
 /**
  * Stored data (connection, settings, sync history) is left intact on uninstall

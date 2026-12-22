@@ -130,12 +130,14 @@ constraint here and `composer update sellerledger/seller_ledger-php`.
   build API params and persist to a custom `{prefix}sellerledger_queue` table; `Transaction_Sync`
   hooks WooCommerce order events and drains the queue via Action Scheduler; `Transaction_Queries`
   reads the queue; `Settings_Queue` shows it. Uses HPOS-safe hooks (`OrderUtil`).
-- **Sales tax at checkout**: `Cart_Tax_Request` builds a `/sales-tax/calculate` request from the
-  cart + customer (mirrors the order param shape); `Tax_Calculator` calls the API on
-  `woocommerce_before_calculate_totals`, injects the combined rate via the `woocommerce_find_rates`
-  filter (so WooCommerce natively computes/persists/refunds the tax), caches per request +
-  transient, and **falls back to native rates if the API fails so checkout never breaks**. Gated
-  behind the `realtime_tax` setting + `wc_tax_enabled()`.
+- **Sales tax at checkout**: the plugin does no tax math. `Tax_Request` builds the same
+  `/sales-tax/calculate` request from a cart or from the order placed from it; `Tax_Calculator`
+  sends it once WooCommerce has totalled the cart (`woocommerce_after_calculate_totals`) or order
+  (`woocommerce_order_after_calculate_totals`) and writes the returned tax onto each line, fee and
+  shipping method. Results are cached per request + transient, and the states the store collects
+  in are refreshed hourly in the background. If the API fails, the tax WooCommerce worked out from
+  its own rates is left in place, so **checkout never breaks**. Gated behind the `realtime_tax`
+  setting + `wc_tax_enabled()`.
 - **Install/uninstall**: `Install` manages the queue table via `dbDelta`; `uninstall.php` tears
   down on deletion.
 

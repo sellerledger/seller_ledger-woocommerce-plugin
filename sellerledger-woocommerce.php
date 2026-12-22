@@ -62,9 +62,11 @@ final class SellerLedger_Plugin {
 		include_once __DIR__ . '/includes/class-sellerledger-transaction-sync.php';
 		include_once __DIR__ . '/includes/class-sellerledger-woopayments.php';
 		include_once __DIR__ . '/includes/class-sellerledger-order-sources-sync.php';
+		include_once __DIR__ . '/includes/class-sellerledger-tax-calculator.php';
 		SellerLedger_Transaction_Sync::unschedule();
 		SellerLedger_WooPayments::unschedule();
 		SellerLedger_Order_Sources_Sync::unschedule();
+		SellerLedger_Tax_Calculator::unschedule();
 	}
 
 	public function init() {
@@ -89,7 +91,7 @@ final class SellerLedger_Plugin {
 			include_once 'includes/class-sellerledger-order-sources-sync.php';
 			include_once 'includes/class-sellerledger-payments.php';
 			include_once 'includes/class-sellerledger-woopayments.php';
-			include_once 'includes/class-sellerledger-cart-tax-request.php';
+			include_once 'includes/class-sellerledger-tax-request.php';
 			include_once 'includes/class-sellerledger-tax-calculator.php';
 			include_once 'includes/class-sellerledger-order-status.php';
 

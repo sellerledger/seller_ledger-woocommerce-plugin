@@ -129,6 +129,10 @@ you can reconcile them and close your books each period.
 == Changelog ==
 
 = 0.3.1 =
+* Sales tax is charged item by item as Seller Ledger returns it, so an exempt item is no longer taxed when it is bought with a taxable one
+* Shipping is taxed at checkout in the states that tax it
+* An item just added to the cart shows its tax right away
+* The states you collect in are refreshed in the background, so shoppers do not wait for them
 * One import for every transaction: connecting, Import transactions and updates import orders, refunds and WooPayments payouts together, for the same dates
 * Import transactions now includes WooPayments payouts in the date range, and says when an import is already running
 * WooPayments payouts are imported once after this update, back to the date Seller Ledger syncs from
