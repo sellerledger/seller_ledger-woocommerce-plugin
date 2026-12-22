@@ -51,7 +51,7 @@ class SellerLedger_Transaction_Refund extends SellerLedger_Transaction {
 			'total_amount'             => $this->order->get_total(),
 			'items_subtotal'           => round( (float) $this->order->get_total() - (float) $this->order->get_shipping_total() - (float) $this->order->get_total_tax(), 2 ),
 			'shipping_amount'          => $this->order->get_shipping_total(),
-			'discount_amount'          => $this->order->get_discount_total(),
+			'discount_amount'          => $this->discount_total(),
 			'tax_amount'               => $this->order->get_total_tax(),
 			'payments'                 => $this->payments(),
 		);

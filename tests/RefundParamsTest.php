@@ -33,6 +33,10 @@ class RefundParamsTest extends TestCase {
 				return array();
 			}
 
+			public function get_fees() {
+				return array();
+			}
+
 			public function __call( $name, $args ) {
 				return '';
 			}
