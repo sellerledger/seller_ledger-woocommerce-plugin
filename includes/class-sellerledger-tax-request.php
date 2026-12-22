@@ -110,8 +110,8 @@ class SellerLedger_Tax_Request {
 	}
 
 	/**
-	 * The key of the shipping method that carries the shipping tax, or null when no
-	 * shipping is taxable.
+	 * The key of the shipping method that carries the shipping tax, or null when nothing
+	 * taxable was charged for shipping.
 	 */
 	public function shipping_key() {
 		return $this->shipping_key;
@@ -184,7 +184,7 @@ class SellerLedger_Tax_Request {
 	private function add_shipping( $key, $amount ) {
 		$this->shipping += (float) $amount;
 
-		if ( is_null( $this->shipping_key ) ) {
+		if ( is_null( $this->shipping_key ) && (float) $amount > 0 ) {
 			$this->shipping_key = $key;
 		}
 	}

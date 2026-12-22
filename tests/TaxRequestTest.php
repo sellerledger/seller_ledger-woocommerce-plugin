@@ -191,4 +191,8 @@ class TaxRequestTest extends TestCase {
 
 		$this->assertSame( 'WA', SellerLedger_Tax_Request::from_cart( $cart, $this->customer() )->state() );
 	}
+
+	public function test_free_shipping_carries_no_tax() {
+		$this->assertNull( SellerLedger_Tax_Request::from_cart( $this->widget_cart( $this->shipping( 0 ) ), $this->customer() )->shipping_key() );
+	}
 }

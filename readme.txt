@@ -138,6 +138,7 @@ you can reconcile them and close your books each period.
 * WooPayments payouts are imported once after this update, back to the date Seller Ledger syncs from
 * History is imported again when Seller Ledger's start date moves earlier, and reconnecting replaces any import still waiting
 * A WooPayments refund is recorded against its payment even when the payment and refund are in the same payout
+* Fix: a refund of only shipping was not recorded in Seller Ledger
 
 = 0.3.0 =
 * Order sources: choose which orders are sent to Seller Ledger by how they were created and how they were paid, so orders copied in from Shopify, Amazon, eBay or other channels Seller Ledger already imports are not counted twice

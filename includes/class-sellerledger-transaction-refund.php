@@ -49,7 +49,7 @@ class SellerLedger_Transaction_Refund extends SellerLedger_Transaction {
 			'transaction_date'         => "{$this->order->get_date_created()}",
 			'currency_code'            => $this->order->get_currency(),
 			'total_amount'             => $this->order->get_total(),
-			'items_subtotal'           => $this->order->get_total(),
+			'items_subtotal'           => round( (float) $this->order->get_total() - (float) $this->order->get_shipping_total() - (float) $this->order->get_total_tax(), 2 ),
 			'shipping_amount'          => $this->order->get_shipping_total(),
 			'discount_amount'          => $this->order->get_discount_total(),
 			'tax_amount'               => $this->order->get_total_tax(),
