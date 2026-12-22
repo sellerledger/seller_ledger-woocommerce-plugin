@@ -7,6 +7,9 @@ class SellerLedger_Tax_Calculator {
 
 	const RATE_ID_OPTION = 'sellerledger-tax-rate-id';
 	const CACHE_TTL      = 900;
+	const NEXUS_HOOK     = 'sellerledger_refresh_nexus';
+	const NEXUS_INTERVAL = 3600;
+	const GROUP_NAME     = 'sellerledger_group';
 
 	const ORDER_EDIT_ACTIONS = array(
 		'woocommerce_add_order_fee',
@@ -16,10 +19,9 @@ class SellerLedger_Tax_Calculator {
 	);
 
 	private $integration;
-	private $result        = null;
-	private $primed        = false;
-	private $api_failed    = false;
-	private $collecting    = false;
+	private $cart_tax = null;
+	private $order_addresses;
+	private $results       = array();
 	private $recalculating = false;
 
 	public static function init( $integration ) {
@@ -29,7 +31,8 @@ class SellerLedger_Tax_Calculator {
 	}
 
 	public function __construct( $integration ) {
-		$this->integration = $integration;
+		$this->integration     = $integration;
+		$this->order_addresses = new WeakMap();
 	}
 
 	public function enabled() {
@@ -48,11 +51,28 @@ class SellerLedger_Tax_Calculator {
 			return;
 		}
 
-		add_action( 'woocommerce_before_calculate_totals', array( $this, 'prime' ), 5, 1 );
-		add_action( 'woocommerce_order_before_calculate_taxes', array( $this, 'prime_order' ), 5, 2 );
-		add_action( 'woocommerce_order_after_calculate_totals', array( $this, 'recalculate_admin_order_tax' ), 10, 2 );
-		add_filter( 'woocommerce_find_rates', array( $this, 'inject_rate' ), 100, 2 );
+		add_action( 'admin_init', array( __CLASS__, 'schedule' ) );
+		add_action( self::NEXUS_HOOK, array( $this->integration, 'refresh_nexus_states' ) );
+		add_action( 'woocommerce_after_calculate_totals', array( $this, 'apply_to_cart' ), 5, 1 );
+		add_action( 'woocommerce_checkout_create_order_shipping_item', array( $this, 'apply_to_shipping_item' ), 10, 2 );
 		add_action( 'woocommerce_checkout_create_order', array( $this, 'stamp_order' ), 10, 2 );
+		add_action( 'woocommerce_order_before_calculate_taxes', array( $this, 'remember_order_address' ), 5, 2 );
+		add_action( 'woocommerce_order_after_calculate_totals', array( $this, 'apply_to_order' ), 10, 2 );
+	}
+
+	/**
+	 * Refresh the states the store collects in hourly, so a shopper never waits for them.
+	 */
+	public static function schedule() {
+		if ( ! as_has_scheduled_action( self::NEXUS_HOOK ) ) {
+			as_schedule_recurring_action( time() + self::NEXUS_INTERVAL, self::NEXUS_INTERVAL, self::NEXUS_HOOK, array(), self::GROUP_NAME );
+		}
+	}
+
+	public static function unschedule() {
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( self::NEXUS_HOOK, array(), self::GROUP_NAME );
+		}
 	}
 
 	private function misconfigured() {
@@ -72,106 +92,152 @@ class SellerLedger_Tax_Calculator {
 		echo '</p></div>';
 	}
 
-	public function prime( $cart ) {
-		$this->result     = null;
-		$this->primed     = false;
-		$this->api_failed = false;
-		$this->collecting = false;
+	/**
+	 * Put the tax Seller Ledger returned on a cart whose totals WooCommerce has just worked out.
+	 * WooCommerce's own tax stays in place when Seller Ledger has no answer.
+	 *
+	 * @param WC_Cart $cart Cart with its line, shipping and fee totals set.
+	 */
+	public function apply_to_cart( $cart ) {
+		$this->cart_tax = null;
 
-		if ( ! $cart instanceof WC_Cart ) {
+		if ( ! $cart instanceof WC_Cart || $cart->is_empty() || WC()->customer->get_is_vat_exempt() ) {
 			return;
 		}
 
-		$request = SellerLedger_Cart_Tax_Request::from_cart( $cart, WC()->customer );
+		$tax = $this->tax_for( SellerLedger_Tax_Request::from_cart( $cart, WC()->customer ) );
 
-		if ( ! $request->is_calculable() ) {
+		if ( is_null( $tax ) ) {
 			return;
 		}
 
-		$nexus = $this->integration->nexus_states();
+		$this->cart_tax = $tax;
+		$items_tax      = 0.0;
+		$fees_tax       = 0.0;
+		$contents       = $cart->get_cart_contents();
+		$before_tax     = (float) $cart->get_total( 'edit' ) - (float) $cart->get_total_tax();
 
-		if ( ! $this->integration->nexus_reachable() ) {
-			return;
+		foreach ( $contents as $key => $item ) {
+			$amount = $tax['lines'][ $key ] ?? 0.0;
+			$taxes  = $this->taxes( $amount );
+
+			$contents[ $key ]['line_tax']          = $amount;
+			$contents[ $key ]['line_subtotal_tax'] = $amount;
+			$contents[ $key ]['line_tax_data']     = array(
+				'subtotal' => $taxes,
+				'total'    => $taxes,
+			);
+
+			$items_tax += $amount;
 		}
 
-		$this->primed = true;
-
-		if ( empty( $nexus ) || ! isset( $nexus[ $request->ship_to_state() ] ) ) {
-			return;
+		foreach ( $cart->get_fees() as $key => $fee ) {
+			$fee->tax      = $tax['lines'][ $key ] ?? 0.0;
+			$fee->tax_data = $this->taxes( $fee->tax );
+			$fees_tax     += $fee->tax;
 		}
 
-		$this->collecting = true;
-		$this->result     = $this->lookup( $request );
+		$cart->set_cart_contents( $contents );
+		$cart->set_subtotal_tax( $items_tax );
+		$cart->set_discount_tax( 0 );
+		$cart->set_cart_contents_tax( $items_tax );
+		$cart->set_cart_contents_taxes( $this->taxes( $items_tax ) );
+		$cart->set_fee_tax( $fees_tax );
+		$cart->set_fee_taxes( $this->taxes( $fees_tax ) );
+		$cart->set_shipping_tax( $tax['shipping'] );
+		$cart->set_shipping_taxes( $this->taxes( $tax['shipping'] ) );
+		$cart->set_total_tax( $tax['total'] );
+		$cart->set_total( max( 0, round( $before_tax + $tax['total'], wc_get_price_decimals() ) ) );
 	}
 
-	public function prime_order( $args, $order ) {
-		$this->result     = null;
-		$this->primed     = false;
-		$this->api_failed = false;
-		$this->collecting = false;
-
-		if ( ! $order instanceof WC_Order ) {
+	/**
+	 * WooCommerce copies an order's shipping tax from the shipping rate, which still holds the
+	 * store's own rates.
+	 *
+	 * @param WC_Order_Item_Shipping $item        Shipping line being added to the order.
+	 * @param int|string             $package_key Key of the package it ships.
+	 */
+	public function apply_to_shipping_item( $item, $package_key ) {
+		if ( is_null( $this->cart_tax ) ) {
 			return;
 		}
 
-		if ( ! empty( $args['country'] ) && ! empty( $args['state'] ) && ! empty( $args['postcode'] ) ) {
-			$country = $args['country'];
-			$state   = $args['state'];
-			$zip     = $args['postcode'];
-		} else {
-			$ship    = SellerLedger_Transaction::ship_to( $order );
-			$country = $ship['country'];
-			$state   = $ship['state'];
-			$zip     = $ship['zip'];
-		}
-
-		if ( 'US' !== $country || '' === $state || '' === $zip ) {
-			return;
-		}
-
-		if ( ! $this->integration->nexus_reachable() ) {
-			return;
-		}
-
-		$this->primed = true;
-
-		$nexus = $this->integration->nexus_states();
-		if ( empty( $nexus ) || ! isset( $nexus[ $state ] ) ) {
-			return;
-		}
-
-		$this->collecting = true;
-
-		$params = SellerLedger_Transaction_Order::build( array( 'record_id' => $order->get_id() ) )->to_params();
-		if ( ! is_array( $params ) ) {
-			return;
-		}
-
-		$params['ship_to_country_code'] = $country;
-		$params['ship_to_state']        = $state;
-		$params['ship_to_zip']          = $zip;
-		$params['tax_amount']           = 0;
-
-		$cache_key    = 'sellerledger_tax_order_' . md5( wp_json_encode( array( $order->get_id(), $country, $state, $zip, $params['items_subtotal'] ?? '', $params['shipping_amount'] ?? '', $params['discount_amount'] ?? '', $params['total_amount'] ?? '' ) ) );
-		$this->result = $this->lookup_params( $params, $cache_key );
+		$item->set_taxes( array( 'total' => $this->shipping_taxes( $this->cart_tax, $package_key ) ) );
 	}
 
-	public function recalculate_admin_order_tax( $and_taxes, $order ) {
-		// WooCommerce recalculates an order's totals without taxes when items,
-		// fees, or coupons are edited in the admin. Re-run the tax calculation
-		// (which fires prime_order -> find_rates) so the tax updates live,
-		// instead of waiting for the merchant to click Recalculate.
-		if ( $and_taxes || $this->recalculating || ! $this->is_order_edit_request() ) {
+	/**
+	 * The admin order screen recalculates for the address on the form, which may not be saved.
+	 *
+	 * @param array             $args  Address WooCommerce was asked to calculate for, if any.
+	 * @param WC_Abstract_Order $order Order being calculated.
+	 */
+	public function remember_order_address( $args, $order ) {
+		$this->order_addresses[ $order ] = (array) $args;
+	}
+
+	public function apply_to_order( $and_taxes, $order ) {
+		if ( $this->recalculating || ! $order instanceof WC_Order ) {
 			return;
 		}
 
-		$this->recalculating = true;
-		try {
-			$order->calculate_taxes();
-			$order->calculate_totals( false );
-		} finally {
-			$this->recalculating = false;
+		$calculated = isset( $this->order_addresses[ $order ] );
+
+		// WooCommerce leaves tax out when items, fees or coupons are edited in the admin.
+		if ( ! $and_taxes && ! $calculated ) {
+			if ( ! $this->is_order_edit_request() ) {
+				return;
+			}
+
+			$this->recalculating = true;
+			try {
+				$order->calculate_taxes();
+				$order->calculate_totals( false );
+			} finally {
+				$this->recalculating = false;
+			}
 		}
+
+		$address = $this->order_addresses[ $order ] ?? array();
+		unset( $this->order_addresses[ $order ] );
+
+		/**
+		 * WooCommerce filter for orders exempt from tax.
+		 *
+		 * @since 0.4.0
+		 */
+		if ( apply_filters( 'woocommerce_order_is_vat_exempt', 'yes' === $order->get_meta( 'is_vat_exempt' ), $order ) ) { // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WooCommerce core filter.
+			return;
+		}
+
+		$tax = $this->tax_for( SellerLedger_Tax_Request::from_order( $order, $address ) );
+
+		if ( is_null( $tax ) ) {
+			return;
+		}
+
+		$before_tax = (float) $order->get_total( 'edit' ) - (float) $order->get_cart_tax( 'edit' ) - (float) $order->get_shipping_tax( 'edit' );
+
+		foreach ( $order->get_items() as $key => $item ) {
+			$taxes = $this->taxes( $tax['lines'][ $key ] ?? 0.0 );
+			$item->set_taxes(
+				array(
+					'total'    => $taxes,
+					'subtotal' => $taxes,
+				)
+			);
+		}
+
+		foreach ( $order->get_fees() as $key => $fee ) {
+			$fee->set_taxes( array( 'total' => $this->taxes( $tax['lines'][ $key ] ?? 0.0 ) ) );
+		}
+
+		foreach ( $order->get_shipping_methods() as $key => $method ) {
+			$method->set_taxes( array( 'total' => $this->shipping_taxes( $tax, $key ) ) );
+		}
+
+		$order->set_discount_tax( 0 );
+		$order->update_taxes();
+		$order->set_total( round( $before_tax + $tax['total'], wc_get_price_decimals() ) );
 	}
 
 	private function is_order_edit_request() {
@@ -186,75 +252,152 @@ class SellerLedger_Tax_Calculator {
 		return in_array( $action, self::ORDER_EDIT_ACTIONS, true );
 	}
 
-	private function lookup( $request ) {
-		return $this->lookup_params( $request->to_params(), $request->cache_key() );
-	}
-
-	private function lookup_params( $params, $cache_key ) {
-		$cached = get_transient( $cache_key );
-
-		if ( false !== $cached ) {
-			return $cached;
+	/**
+	 * The tax to charge, by cart or order key.
+	 *
+	 * @param SellerLedger_Tax_Request $request Request for the cart or order.
+	 * @return array|null Null when WooCommerce's own rates should stand.
+	 */
+	private function tax_for( $request ) {
+		if ( ! $request->has_destination() || ! $this->integration->nexus_reachable() ) {
+			return null;
 		}
 
+		$nexus = $this->integration->nexus_states();
+
+		if ( ! isset( $nexus[ $request->state() ] ) || ! $request->has_lines() ) {
+			return $this->no_tax();
+		}
+
+		$result = $this->lookup( $request );
+
+		if ( is_null( $result ) ) {
+			return null;
+		}
+
+		if ( empty( $result->has_nexus ) ) {
+			return $this->no_tax();
+		}
+
+		return $this->returned_tax( $request, $result );
+	}
+
+	private function no_tax() {
+		return array(
+			'lines'        => array(),
+			'shipping'     => 0.0,
+			'shipping_key' => null,
+			'total'        => 0.0,
+			'result'       => null,
+		);
+	}
+
+	private function returned_tax( $request, $result ) {
+		$keys  = $request->line_keys();
+		$lines = array();
+
+		foreach ( $result->breakdown->line_items as $line ) {
+			$lines[ $keys[ $line->id ] ] = (float) $line->tax_collectable;
+		}
+
+		$shipping     = (float) $result->breakdown->shipping->tax_collectable;
+		$shipping_key = $request->shipping_key();
+		$order_fee    = (float) $result->breakdown->order->tax_collectable;
+
+		// WooCommerce has nowhere to keep a fee charged on the whole order, such as Colorado's
+		// retail delivery fee, so it goes with the shipping tax.
+		if ( is_null( $shipping_key ) ) {
+			$lines[ reset( $keys ) ] += $order_fee;
+		} else {
+			$shipping += $order_fee;
+		}
+
+		return array(
+			'lines'        => $lines,
+			'shipping'     => $shipping,
+			'shipping_key' => $shipping_key,
+			'total'        => (float) $result->amount_to_collect,
+			'result'       => $result,
+		);
+	}
+
+	private function lookup( $request ) {
+		$cache_key = $request->cache_key();
+
+		// Kept for the rest of the page load, failures included, because WooCommerce totals a
+		// cart several times and each attempt could wait for the timeout.
+		if ( ! array_key_exists( $cache_key, $this->results ) ) {
+			$cached                      = get_transient( $cache_key );
+			$this->results[ $cache_key ] = false === $cached ? $this->calculate( $request, $cache_key ) : $cached;
+		}
+
+		return $this->results[ $cache_key ];
+	}
+
+	private function calculate( $request, $cache_key ) {
 		try {
 			$client = SellerLedger_Integration::api_client( $this->integration->token->get() );
 			$tax    = $client->calculateSalesTax(
-				$params,
+				$request->to_params(),
 				array(
 					'timeout'         => 5,
 					'connect_timeout' => 3,
 				)
 			);
-
-			set_transient( $cache_key, $tax, self::CACHE_TTL );
-			return $tax;
 		} catch ( SellerLedger\Exception $e ) {
-			$this->api_failed = true;
 			SellerLedger_Logger::warning( 'Sales tax calculation rejected: ' . $e->getMessage(), array( 'code' => $e->getCode() ) );
 			return null;
 		} catch ( \Throwable $e ) {
-			$this->api_failed = true;
 			SellerLedger_Logger::error( 'Sales tax calculation failed: ' . $e->getMessage() );
 			return null;
 		}
+
+		if ( ! $this->complete( $request, $tax ) ) {
+			SellerLedger_Logger::error( 'Sales tax calculation did not return the tax for every line.' );
+			return null;
+		}
+
+		set_transient( $cache_key, $tax, self::CACHE_TTL );
+		return $tax;
 	}
 
-	public function inject_rate( $rates, $args = array() ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- $args is part of the woocommerce_find_rates filter signature.
-		if ( ! $this->primed ) {
-			return $rates;
+	private function complete( $request, $tax ) {
+		if ( isset( $tax->has_nexus ) && ! $tax->has_nexus ) {
+			return true;
 		}
 
-		if ( ! $this->collecting ) {
-			return array();
+		if ( ! isset( $tax->amount_to_collect, $tax->breakdown->line_items, $tax->breakdown->shipping->tax_collectable, $tax->breakdown->order->tax_collectable ) ) {
+			return false;
 		}
 
-		if ( $this->api_failed ) {
-			return $rates;
-		}
+		$sent     = array_map( 'strval', array_keys( $request->line_keys() ) );
+		$returned = array_map( 'strval', array_column( $tax->breakdown->line_items, 'id' ) );
+		sort( $sent );
+		sort( $returned );
 
-		if ( is_null( $this->result ) || empty( $this->result->has_nexus ) ) {
-			return array();
-		}
-
-		return array(
-			$this->rate_id() => array(
-				'rate'     => (string) round( (float) $this->result->rate * 100, 4 ),
-				'label'    => __( 'Sales Tax', 'seller-ledger' ),
-				'shipping' => empty( $this->result->freight_taxable ) ? 'no' : 'yes',
-				'compound' => 'no',
-			),
-		);
+		return $sent === $returned;
 	}
 
 	public function stamp_order( $order, $data ) { // phpcs:ignore Generic.CodeAnalysis.UnusedFunctionParameter -- $data is part of the woocommerce_checkout_create_order action signature.
-		if ( ! $this->primed || $this->api_failed || is_null( $this->result ) || empty( $this->result->has_nexus ) ) {
+		if ( is_null( $this->cart_tax ) || is_null( $this->cart_tax['result'] ) ) {
 			return;
 		}
 
+		$result = $this->cart_tax['result'];
+
 		$order->update_meta_data( '_sellerledger_tax_source', 'realtime' );
-		$order->update_meta_data( '_sellerledger_tax_rate', (string) $this->result->rate );
-		$order->update_meta_data( '_sellerledger_amount_to_collect', (string) $this->result->amount_to_collect );
+		$order->update_meta_data( '_sellerledger_tax_rate', (string) $result->rate );
+		$order->update_meta_data( '_sellerledger_amount_to_collect', (string) $result->amount_to_collect );
+	}
+
+	private function shipping_taxes( $tax, $key ) {
+		$carries_tax = ! is_null( $tax['shipping_key'] ) && (string) $tax['shipping_key'] === (string) $key;
+
+		return $this->taxes( $carries_tax ? $tax['shipping'] : 0.0 );
+	}
+
+	private function taxes( $amount ) {
+		return $amount > 0 ? array( $this->rate_id() => $amount ) : array();
 	}
 
 	private function rate_id() {

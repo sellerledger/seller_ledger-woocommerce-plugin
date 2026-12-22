@@ -11,7 +11,7 @@ if ( ! class_exists( 'SellerLedger_Integration' ) ) :
 
 		const BUSINESS_NAME_OPTION = 'sellerledger-business-name';
 		const BUSINESS_CACHE_TTL   = 300;
-		const NEXUS_CACHE_TTL      = 900;
+		const NEXUS_CACHE_TTL      = 43200;
 
 		public $id;
 		public $settings;
@@ -266,29 +266,42 @@ if ( ! class_exists( 'SellerLedger_Integration' ) ) :
 				return array();
 			}
 
-			$cache_key = 'sellerledger_nexus_' . md5( (string) $this->token->get() );
-			$cached    = get_transient( $cache_key );
-
-			if ( is_array( $cached ) ) {
-				$this->nexus_areas     = $cached;
-				$this->nexus_states_ok = true;
-				return $cached;
-			}
-
-			try {
-				$client = self::api_client( $this->token->get() );
-				$nexus  = $client->getSalesTaxNexus();
-
-				$this->nexus_areas     = is_array( $nexus ) ? array_values( $nexus ) : array();
-				$this->nexus_states_ok = true;
-				set_transient( $cache_key, $this->nexus_areas, self::NEXUS_CACHE_TTL );
-			} catch ( SellerLedger\Exception $e ) {
-				self::log( 'SELLERLEDGER getSalesTaxNexus FAILED: ' . $e->getMessage() );
-			} catch ( \Throwable $e ) {
-				self::log( 'SELLERLEDGER getSalesTaxNexus FAILED: ' . $e->getMessage() );
+			if ( ! $this->load_cached_nexus_areas() ) {
+				$this->fetch_nexus_areas();
 			}
 
 			return $this->nexus_areas;
+		}
+
+		private function nexus_cache_key() {
+			return 'sellerledger_nexus_' . md5( (string) $this->token->get() );
+		}
+
+		private function load_cached_nexus_areas() {
+			$cached = get_transient( $this->nexus_cache_key() );
+
+			if ( ! is_array( $cached ) ) {
+				return false;
+			}
+
+			$this->nexus_areas     = $cached;
+			$this->nexus_states_ok = true;
+			return true;
+		}
+
+		private function fetch_nexus_areas() {
+			try {
+				$client = self::api_client( $this->token->get() );
+				$nexus  = $client->getSalesTaxNexus();
+			} catch ( \Throwable $e ) {
+				self::log( 'SELLERLEDGER getSalesTaxNexus FAILED: ' . $e->getMessage() );
+				return false;
+			}
+
+			$this->nexus_areas     = is_array( $nexus ) ? array_values( $nexus ) : array();
+			$this->nexus_states_ok = true;
+			set_transient( $this->nexus_cache_key(), $this->nexus_areas, self::NEXUS_CACHE_TTL );
+			return true;
 		}
 
 		public function nexus_states() {
@@ -310,15 +323,21 @@ if ( ! class_exists( 'SellerLedger_Integration' ) ) :
 			return $this->nexus_states_ok;
 		}
 
+		/**
+		 * Load the states from Seller Ledger again, keeping the last known ones if that fails.
+		 *
+		 * @return array
+		 */
 		public function refresh_nexus_states() {
-			if ( $this->token->valid() ) {
-				delete_transient( 'sellerledger_nexus_' . md5( (string) $this->token->get() ) );
+			$this->nexus_areas_loaded = true;
+			$this->nexus_areas        = array();
+			$this->nexus_states_ok    = false;
+
+			if ( $this->token->valid() && $this->connection->has_connection() && ! $this->fetch_nexus_areas() ) {
+				$this->load_cached_nexus_areas();
 			}
 
-			$this->nexus_areas_loaded = false;
-			$this->nexus_areas        = null;
-
-			return $this->nexus_areas();
+			return $this->nexus_areas;
 		}
 
 		public function business_error_code() {
