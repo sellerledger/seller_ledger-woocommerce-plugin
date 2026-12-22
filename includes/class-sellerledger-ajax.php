@@ -27,14 +27,20 @@ class SellerLedger_AJAX {
 		$end_date   = $this->parse_date( 'end_date', $format );
 
 		try {
-			SellerLedger()->transaction_sync->schedule_backfill( $start_date, $end_date );
+			$started = SellerLedger()->transaction_sync->schedule_backfill( $start_date, $end_date );
 		} catch ( Exception $e ) {
 			wp_send_json_error( array( 'error' => $e->getMessage() ) );
 		}
 
+		if ( ! $started ) {
+			wp_send_json_error( array( 'error' => __( 'An import is already running. Start another once it finishes.', 'seller-ledger' ) ) );
+		}
+
 		wp_send_json_success(
 			array(
-				'message' => __( 'Import started. Transactions will appear in the queue as they are processed.', 'seller-ledger' ),
+				'message' => SellerLedger_WooPayments::available()
+					? __( 'Import started. Orders and refunds appear in the transaction history below as they are processed, and WooPayments payouts are sent after them.', 'seller-ledger' )
+					: __( 'Import started. Orders and refunds appear in the transaction history below as they are processed.', 'seller-ledger' ),
 			)
 		);
 	}

@@ -28,6 +28,10 @@ class SellerLedger_Install {
 			require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 			$result = dbDelta( self::table_sql() );
 
+			if ( $version && version_compare( $version, '0.3.1', '<' ) ) {
+				self::import_payouts_once();
+			}
+
 			delete_option( 'sellerledger_version' );
 			add_option( 'sellerledger_version', SellerLedger_Plugin::$version );
 
@@ -35,10 +39,24 @@ class SellerLedger_Install {
 		}
 	}
 
+	/**
+	 * Before 0.3.1 the transaction import left out WooPayments payouts older than the newest 25,
+	 * and 0.3.0 sent them with a job of its own. Stop that job and import the payouts once
+	 * through the transaction import instead.
+	 */
+	private static function import_payouts_once() {
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( 'sellerledger_woopayments_history', null, SellerLedger_Transaction_Sync::GROUP_NAME );
+		}
+		delete_option( 'sellerledger-woopayments-history-sent-back-to' );
+		update_option( SellerLedger_Transaction_Sync::IMPORT_PAYOUTS, 'yes' );
+	}
+
 	public static function uninstall() {
 		global $wpdb;
 		$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $wpdb->prefix . 'sellerledger_queue' ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		delete_option( 'sellerledger_version' );
+		delete_option( SellerLedger_Transaction_Sync::IMPORT_PAYOUTS );
 	}
 
 	private static function table_sql() {

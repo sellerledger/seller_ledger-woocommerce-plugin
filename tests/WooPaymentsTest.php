@@ -244,29 +244,95 @@ class WooPaymentsTest extends TestCase {
 		);
 	}
 
-	public function test_keeps_the_payouts_paid_on_or_after_the_sync_start() {
-		$payouts = $this->payouts_dated( '2026-06-10', '2026-06-01', '2026-05-31' );
+	public function test_keeps_the_payouts_paid_within_the_import_dates() {
+		$payouts = $this->payouts_dated( '2026-07-01', '2026-06-30', '2026-06-01', '2026-05-31' );
 
-		$current = SellerLedger_WooPayments::dated_from( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ) );
+		$kept = SellerLedger_WooPayments::dated_between( $payouts, strtotime( '2026-06-01 00:00:00 UTC' ), strtotime( '2026-06-30 23:59:59 UTC' ) );
 
-		$this->assertSame( array( 'po_2026-06-10', 'po_2026-06-01' ), array_column( $current, 'id' ) );
+		$this->assertSame( array( 'po_2026-06-30', 'po_2026-06-01' ), array_column( $kept, 'id' ) );
 	}
 
-	public function test_history_reads_on_while_a_full_page_is_all_after_the_sync_start() {
-		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, array( 'id' => 'po' ) );
+	public function test_an_import_reads_on_while_a_full_page_is_all_before_its_end() {
+		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, $this->payouts_dated( '2026-06-30' )[0] );
 
-		$this->assertFalse( SellerLedger_WooPayments::last_history_page( $payouts, $payouts ) );
+		$this->assertFalse( SellerLedger_WooPayments::last_import_page( $payouts, strtotime( '2026-06-30 23:59:59 UTC' ) ) );
 	}
 
-	public function test_history_stops_at_a_short_page() {
-		$payouts = $this->payouts_dated( '2026-06-10' );
-
-		$this->assertTrue( SellerLedger_WooPayments::last_history_page( $payouts, $payouts ) );
+	public function test_an_import_stops_at_a_short_page() {
+		$this->assertTrue( SellerLedger_WooPayments::last_import_page( $this->payouts_dated( '2026-06-10' ), strtotime( '2026-06-30 23:59:59 UTC' ) ) );
 	}
 
-	public function test_history_stops_at_a_page_reaching_back_past_the_sync_start() {
-		$payouts = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE, array( 'id' => 'po' ) );
+	public function test_an_import_stops_at_a_page_reaching_past_its_end() {
+		$payouts   = array_fill( 0, SellerLedger_WooPayments::PAYOUT_PAGE_SIZE - 1, $this->payouts_dated( '2026-06-10' )[0] );
+		$payouts[] = $this->payouts_dated( '2026-07-01' )[0];
 
-		$this->assertTrue( SellerLedger_WooPayments::last_history_page( $payouts, array_slice( $payouts, 1 ) ) );
+		$this->assertTrue( SellerLedger_WooPayments::last_import_page( $payouts, strtotime( '2026-06-30 23:59:59 UTC' ) ) );
+	}
+
+	public function test_puts_a_payouts_payments_before_its_refunds_and_fees() {
+		$sorted = SellerLedger_WooPayments::payments_first(
+			array(
+				array( 'transaction_id' => 'r1', 'type' => 'refund' ),
+				array( 'transaction_id' => 'c1', 'type' => 'charge' ),
+				array( 'transaction_id' => 'f1', 'type' => 'fee' ),
+				array( 'transaction_id' => 'p1', 'type' => 'payment' ),
+			)
+		);
+
+		$this->assertSame( array( 'c1', 'p1', 'r1', 'f1' ), array_column( $sorted, 'transaction_id' ) );
+	}
+
+	private function refund_client( $payment_found ) {
+		return new class( $payment_found ) {
+			public $calls = array();
+			private $payment_found;
+
+			public function __construct( $payment_found ) {
+				$this->payment_found = $payment_found;
+			}
+
+			public function updatePaymentRefund( $connection_id, $payment_id, $id, $refund ) {
+				$this->calls[] = 'update ' . $payment_id . ' ' . $id;
+				throw new SellerLedger\Exception( 'not found', 404 );
+			}
+
+			public function createPaymentRefund( $connection_id, $payment_id, $refund ) {
+				$this->calls[] = 'create ' . $payment_id;
+				if ( ! $this->payment_found ) {
+					throw new SellerLedger\Exception( 'payment not found', 404 );
+				}
+			}
+
+			public function deleteTransaction( $id ) {
+				$this->calls[] = 'delete transaction ' . $id;
+				throw new SellerLedger\Exception( 'not found', 404 );
+			}
+		};
+	}
+
+	private function refund_transaction() {
+		return array(
+			'transaction_id' => 'txn_r1',
+			'charge_id'      => 'ch_1',
+			'type'           => 'refund',
+			'amount'         => -1000,
+			'fees'           => 0,
+			'net_amount'     => -1000,
+			'date'           => '2026-11-11 09:30:00',
+		);
+	}
+
+	public function test_a_refund_sent_under_its_payment_clears_a_copy_sent_before_the_payment_was_there() {
+		$client = $this->refund_client( true );
+
+		$this->assertTrue( SellerLedger_WooPayments::send_refund( $client, 'conn', $this->refund_transaction(), 'po_2', 'USD' ) );
+		$this->assertSame( array( 'update ch_1 txn_r1', 'create ch_1', 'delete transaction txn_r1' ), $client->calls );
+	}
+
+	public function test_a_refund_whose_payment_is_not_there_is_left_to_be_sent_as_a_transaction() {
+		$client = $this->refund_client( false );
+
+		$this->assertFalse( SellerLedger_WooPayments::send_refund( $client, 'conn', $this->refund_transaction(), 'po_2', 'USD' ) );
+		$this->assertSame( array( 'update ch_1 txn_r1', 'create ch_1' ), $client->calls );
 	}
 }

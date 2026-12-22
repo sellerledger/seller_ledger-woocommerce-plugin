@@ -465,7 +465,7 @@ if ( ! class_exists( 'SellerLedger_Settings' ) ) :
 			} elseif ( 'transactions' === $current_section ) {
 				$hide_save_button = true; // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedVariableFound -- WooCommerce core global.
 
-				echo '<h3>' . esc_html__( 'Import historical orders', 'seller-ledger' ) . '</h3>';
+				echo '<h3>' . esc_html__( 'Import transactions', 'seller-ledger' ) . '</h3>';
 				$backfill = new SellerLedger_Settings_Backfill( SellerLedger()->business );
 				$backfill->render();
 

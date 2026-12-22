@@ -22,3 +22,4 @@ require_once dirname( __DIR__ ) . '/includes/class-sellerledger-transaction-refu
 require_once dirname( __DIR__ ) . '/includes/class-sellerledger-transaction-sync.php';
 require_once dirname( __DIR__ ) . '/includes/class-sellerledger-order-sources.php';
 require_once dirname( __DIR__ ) . '/includes/class-sellerledger-order-sources-sync.php';
+require_once dirname( __DIR__ ) . '/includes/class-sellerledger-business.php';
