@@ -116,7 +116,7 @@ abstract class SellerLedger_Transaction {
 			'total_amount'     => $this->order->get_total(),
 			'items_subtotal'   => $this->items_subtotal(),
 			'shipping_amount'  => $this->order->get_shipping_total(),
-			'discount_amount'  => $this->order->get_discount_total(),
+			'discount_amount'  => $this->discount_total(),
 			'tax_amount'       => $this->order->get_total_tax(),
 			'items'            => $items_params,
 			'payments'         => $this->payments(),
@@ -147,7 +147,15 @@ abstract class SellerLedger_Transaction {
 	}
 
 	public function items_subtotal() {
-		return $this->order->get_subtotal() + $this->order->get_total_fees();
+		$subtotal = (float) $this->order->get_subtotal();
+
+		foreach ( $this->order->get_fees() as $fee ) {
+			if ( ! $this->takes_money_off( $fee ) ) {
+				$subtotal += (float) $fee->get_total();
+			}
+		}
+
+		return round( $subtotal, 2 );
 	}
 
 	public function apply_optional_params( $data ) {
@@ -235,13 +243,25 @@ abstract class SellerLedger_Transaction {
 		return __( 'Guest', 'seller-ledger' );
 	}
 
+	/**
+	 * Items and charged fees. When a fee takes money off, the whole discount is sent on the
+	 * order, which Seller Ledger spreads over the items, so none is sent on the items.
+	 *
+	 * @return array
+	 */
 	public function line_items_to_params() {
-		$data = array();
+		$data        = array();
+		$on_the_item = 0.0 === $this->fee_discount();
 
 		foreach ( $this->order->get_items( array( 'line_item', 'fee' ) ) as $item ) {
+			$tax = (float) $item->get_total_tax();
+
 			if ( $item instanceof WC_Order_Item_Fee ) {
-				$amount = (float) $item->get_amount();
-				$tax    = (float) $item->get_total_tax();
+				$amount = (float) $item->get_total();
+
+				if ( $this->takes_money_off( $item ) ) {
+					continue;
+				}
 
 				$data[] = array(
 					'product_name'    => $item->get_name(),
@@ -254,8 +274,7 @@ abstract class SellerLedger_Transaction {
 			} else {
 				$product  = $item->get_product();
 				$subtotal = (float) $item->get_subtotal();
-				$total    = (float) $item->get_total();
-				$tax      = (float) $item->get_total_tax();
+				$total    = $on_the_item ? (float) $item->get_total() : $subtotal;
 
 				$data[] = array(
 					'product_name'    => $product ? $product->get_name() : $item->get_name(),
@@ -270,6 +289,41 @@ abstract class SellerLedger_Transaction {
 
 		return $data;
 	}
+
+	/**
+	 * Coupons, and fees that take money off.
+	 *
+	 * @return float
+	 */
+	protected function discount_total() {
+		return round( (float) $this->order->get_discount_total() + $this->fee_discount(), 2 );
+	}
+
+	private function fee_discount() {
+		$discount = 0.0;
+
+		foreach ( $this->order->get_fees() as $fee ) {
+			if ( $this->takes_money_off( $fee ) ) {
+				$discount += abs( (float) $fee->get_total() );
+			}
+		}
+
+		return $discount;
+	}
+
+	/**
+	 * Whether a fee lowers what the customer paid. A refund holds its amounts the other way
+	 * round, so there it is a fee above zero.
+	 *
+	 * @param WC_Order_Item_Fee $fee The fee.
+	 * @return bool
+	 */
+	private function takes_money_off( $fee ) {
+		$amount = (float) $fee->get_total();
+
+		return $this->order instanceof WC_Order_Refund ? $amount > 0 : $amount < 0;
+	}
+
 
 	public function sync_success() {
 		$this->updated_at = gmdate( 'Y-m-d H:i:s' );
