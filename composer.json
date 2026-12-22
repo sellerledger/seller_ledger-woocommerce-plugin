@@ -5,7 +5,7 @@
   "type": "wordpress-plugin",
   "license": "GPL-2.0-or-later",
   "require": {
-    "composer/installers": "v2.0.0",
+    "composer/installers": "^2.4",
     "sellerledger/seller_ledger-php": "^1.4.0"
   },
   "repositories": [
