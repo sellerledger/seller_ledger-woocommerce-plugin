@@ -173,7 +173,7 @@ class SellerLedger_WooPayments {
 	 *
 	 * @param string $start_date First day of the range (Y-m-d).
 	 * @param string $end_date   Last day of the range (Y-m-d).
-	 * @param int    $page       Page of payouts, newest first.
+	 * @param int    $page       Page of payouts, oldest first.
 	 * @return bool|null Whether that was the last page, or null when the page could not be sent.
 	 */
 	public function import_page( $start_date, $end_date, $page ) {
@@ -395,13 +395,6 @@ class SellerLedger_WooPayments {
 	}
 
 	/**
-	 * Send a refund under the payment it returns.
-	 *
-	 * @return bool False when that payment is not in Seller Ledger, because it was paid out
-	 *              before the plugin started sending payouts; the refund is then sent as a
-	 *              transaction instead.
-	 */
-	/**
 	 * Send a refund under the payment it returns. Once it is there, a copy sent earlier as a
 	 * plain transaction, from before Seller Ledger had the payment, is deleted.
 	 *
@@ -458,6 +451,7 @@ class SellerLedger_WooPayments {
 	 * @param callable $update Sends the update.
 	 * @param callable $create Sends the create.
 	 * @return mixed The API's answer.
+	 * @throws SellerLedger\Exception For any failure other than not found.
 	 */
 	public static function create_or_update( $update, $create ) {
 		try {
