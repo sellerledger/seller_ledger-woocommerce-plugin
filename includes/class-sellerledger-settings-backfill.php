@@ -15,11 +15,11 @@ class SellerLedger_Settings_Backfill {
 		$start_date   = new DateTime( $this->business->sync_start_date() );
 		$start_date   = $start_date->format( 'Y-m-d' );
 		?>
-		<p><?php esc_html_e( 'Import paid and refunded orders from a date range into Seller Ledger. Your initial history was imported automatically when you connected; use this to re-import a specific range.', 'seller-ledger' ); ?></p>
+		<p><?php esc_html_e( 'Import transactions from a date range into Seller Ledger: paid and refunded orders, and WooPayments payouts when the store uses WooPayments. Your history was imported automatically when you connected; use this to import a range again.', 'seller-ledger' ); ?></p>
 		<p>
 			<?php
 			/* translators: %s: earliest importable date */
-			printf( esc_html__( 'Orders back to %s can be imported.', 'seller-ledger' ), esc_html( $start_date ) );
+			printf( esc_html__( 'Transactions back to %s can be imported.', 'seller-ledger' ), esc_html( $start_date ) );
 			?>
 		</p>
 		<p>

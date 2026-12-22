@@ -3,7 +3,7 @@ Contributors: sellerledger
 Tags: woocommerce, accounting, bookkeeping, sales tax, ecommerce
 Requires at least: 6.5
 Tested up to: 7.1
-Stable tag: 0.3.0
+Stable tag: 0.3.1
 Requires PHP: 8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -127,6 +127,13 @@ you can reconcile them and close your books each period.
 3. Open the Seller Ledger panel in WooCommerce > Settings and click Connect, or paste your API key.
 
 == Changelog ==
+
+= 0.3.1 =
+* One import for every transaction: connecting, Import transactions and updates import orders, refunds and WooPayments payouts together, for the same dates
+* Import transactions now includes WooPayments payouts in the date range, and says when an import is already running
+* WooPayments payouts are imported once after this update, back to the date Seller Ledger syncs from
+* History is imported again when Seller Ledger's start date moves earlier, and reconnecting replaces any import still waiting
+* A WooPayments refund is recorded against its payment even when the payment and refund are in the same payout
 
 = 0.3.0 =
 * Order sources: choose which orders are sent to Seller Ledger by how they were created and how they were paid, so orders copied in from Shopify, Amazon, eBay or other channels Seller Ledger already imports are not counted twice
